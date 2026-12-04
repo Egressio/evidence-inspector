@@ -2,11 +2,11 @@
 
 Open-source, offline forensic tool for verifying encrypted incident evidence produced by Egressio and identifying exposed personal data without uploading customer records.
 
-**Development only — use synthetic data.** The current increments validate local CSV structure and provide untrusted binary evidence framing and canonical JSON/JWS validation. No evidence verification, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
+**Development only — use synthetic data.** The current increments validate local CSV structure, binary framing, canonical JSON/JWS and candidate certified signatures. No production trust store, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
 
 ## Run
 
-Rust 1.85 or newer. CI tests Rust 1.85.0 and stable on Windows, macOS and Linux. No runtime network access. Direct dependencies are Unix-only `nix` for file operations, `base64` and `serde_json` for untrusted format validation; no external runtime command is needed to validate a CSV.
+Rust 1.85 or newer. CI tests Rust 1.85.0 and stable on Windows, macOS and Linux. No runtime network access. Direct dependencies are Unix-only `nix` for file operations, `base64` and `serde_json` for format validation, and pinned candidate `ed25519-dalek`/`sha2` for signature and digest verification; no external runtime command is needed to validate a CSV.
 
 ```sh
 cargo test --locked
