@@ -140,3 +140,5 @@ mod tests {
         assert!(read(4,SecretString::from("wrong".to_owned())).is_err());
     }
 }
+
+pub mod workflow;

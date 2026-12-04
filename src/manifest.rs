@@ -206,7 +206,8 @@ impl Descriptor {
     }
 }
 
-pub(crate) struct Coverage {
+#[derive(Clone, Eq, PartialEq)]
+pub struct Coverage {
     start_ms: u64,
     end_ms: u64,
     scope_id: String,
@@ -218,6 +219,14 @@ pub(crate) struct Coverage {
     key_ref: Option<String>,
 }
 impl Coverage {
+    pub fn interval(&self)->(u64,u64){(self.start_ms,self.end_ms)}
+    pub fn scope_id(&self)->&str{&self.scope_id}
+    pub fn kind(&self)->Option<&str>{self.kind.as_deref()}
+    pub fn outcome(&self)->Option<&str>{self.outcome.as_deref()}
+    pub fn state(&self)->&str{&self.state}
+    pub fn reason(&self)->Option<&str>{self.reason.as_deref()}
+    pub fn known_count(&self)->Option<u64>{self._known_count}
+    pub fn key_ref(&self)->Option<&str>{self.key_ref.as_deref()}
     fn parse(v: &Value) -> Result<Self, Error> {
         let o = object(v, &["start_ms","end_ms","scope_id","kind","outcome","state","reason","known_count","key_ref"])?;
         let start_ms = decimal(&o["start_ms"], false)?;
@@ -270,6 +279,7 @@ impl UntrustedManifest {
                 && c.kind.as_deref().is_none_or(|k| k == kind) && c.outcome.as_deref().is_none_or(|o| o == outcome)
         })
     }
+    pub fn coverage_entries(&self)->&[Coverage]{&self.coverage}
     pub fn claims(&self) -> &[u8] { &self.claims }
     pub fn identity(&self) -> &ArtifactIdentity { &self.identity }
     pub fn revision(&self) -> u64 { self.revision }

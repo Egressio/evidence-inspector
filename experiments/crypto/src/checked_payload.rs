@@ -6,6 +6,7 @@ use egressio_evidence::{
     evidence_frame::{self, FrameVisitor, Reject, UntrustedChunk, UntrustedHeader},
     payload::{self, SyntheticSummary},
     revision_plan,
+    manifest::{ArtifactIdentity,Availability,Coverage,State},
     signature_verification::{self, CandidateTrust, ExpectedArtifact, SignatureCheckedManifest},
 };
 use std::collections::BTreeMap;
@@ -24,9 +25,45 @@ pub enum Error {
     Plan(revision_plan::Error),
     ConflictingBody,
     NoPresent,
+    Cancelled,
     Crypto(recipient::Error),
     Payload(payload::Error),
     Matching(egressio_evidence::candidate_matching::Error),
+}
+
+/// Metadata from the authenticated selected revisions; not an online
+/// trust claim. Preserve signed original coverage even when local keys
+/// or historical bodies have been recovered.
+pub struct RevisionCoverage {
+    pub revision:u64,
+    pub issued_ms:u64,
+    pub state:State,
+    pub observation_bounds:(u64,Option<u64>),
+    pub coverage:Vec<Coverage>,
+    pub signer_kids:Vec<[u8;32]>,
+}
+pub struct ChunkCoverage {
+    pub sequence:u64,
+    pub interval:(u64,u64),
+    pub availability:Availability,
+    pub local:revision_plan::LocalAvailability,
+    pub published_ms:u64,
+}
+pub struct ArtifactMetadata {
+    pub identity:ArtifactIdentity,
+    pub revisions:Vec<RevisionCoverage>,
+    pub chunks:Vec<ChunkCoverage>,
+    pub root_kid:[u8;32],
+    pub status_sequence:u64,
+    pub status_issued_ms:u64,
+}
+pub struct CandidateArtifact {
+    pub(crate) index:egressio_evidence::candidate_matching::CandidateIndex,
+    pub(crate) metadata:ArtifactMetadata,
+}
+impl CandidateArtifact {
+    pub fn metadata(&self)->&ArtifactMetadata{&self.metadata}
+    pub fn local_coverage(&self)->&SyntheticSummary{self.index.coverage()}
 }
 
 struct CheckedFrame {
@@ -68,7 +105,10 @@ pub fn validate_candidate(
     expected: &ExpectedArtifact<'_>,
     recipient: &Recipient,
 ) -> Result<SyntheticSummary, Error> {
-    with_payloads(inputs,trust,expected,recipient,|p|payload::validate_synthetic(p).map_err(Error::Payload))
+    with_payloads(inputs,trust,expected,recipient,||false,|p,_|{
+        if p.is_empty(){return Err(Error::NoPresent);}
+        payload::validate_synthetic(p).map_err(Error::Payload)
+    })
 }
 
 /// Construct the candidate keyed index only after every selected frame,
@@ -77,14 +117,35 @@ pub fn validate_candidate(
 pub fn prepare_candidate_index(
     inputs:&[&[u8]], trust:&CandidateTrust, expected:&ExpectedArtifact<'_>, recipient:&Recipient,
 ) -> Result<egressio_evidence::candidate_matching::CandidateIndex,Error>{
-    with_payloads(inputs,trust,expected,recipient,|p|
-        egressio_evidence::candidate_matching::prepare_structural_candidate(p).map_err(Error::Matching))
+    with_payloads(inputs,trust,expected,recipient,||false,|p,_|{
+        if p.is_empty(){return Err(Error::NoPresent);}
+        egressio_evidence::candidate_matching::prepare_structural_candidate(p).map_err(Error::Matching)
+    })
+}
+
+/// Prepare the matching index and independently verified metadata together.
+/// A signed all-unavailable selection returns explicit metadata, not success
+/// with zero matches. Used only in the candidate local workflow.
+pub fn prepare_candidate_artifact(
+    inputs:&[&[u8]], trust:&CandidateTrust, expected:&ExpectedArtifact<'_>, recipient:&Recipient,
+    cancelled:impl FnMut()->bool,
+)->Result<CandidateArtifact,Error>{
+    with_payloads(inputs,trust,expected,recipient,cancelled,|p,metadata|{
+        let index=if p.is_empty(){
+            egressio_evidence::candidate_matching::prepare_empty_structural_candidate(&metadata.identity)
+        }else{
+            egressio_evidence::candidate_matching::prepare_structural_candidate(p).map_err(Error::Matching)?
+        };
+        Ok(CandidateArtifact{index,metadata})
+    })
 }
 
 fn with_payloads<T>(
     inputs:&[&[u8]], trust:&CandidateTrust, expected:&ExpectedArtifact<'_>, recipient:&Recipient,
-    consume:impl FnOnce(&[payload::Candidate<'_>])->Result<T,Error>,
+    mut cancelled:impl FnMut()->bool,
+    consume:impl FnOnce(&[payload::Candidate<'_>],ArtifactMetadata)->Result<T,Error>,
 )->Result<T,Error>{
+    if cancelled(){return Err(Error::Cancelled);}
     if inputs.is_empty() { return Err(Error::Empty); }
     if inputs.len() > revision_plan::MAX_REVISIONS { return Err(Error::Limit); }
     let bytes = inputs.iter().try_fold(0usize, |n, b| n.checked_add(b.len()))
@@ -97,6 +158,7 @@ fn with_payloads<T>(
     let mut frames = Vec::with_capacity(inputs.len());
     let mut occurrences = 0usize;
     for &input in inputs {
+        if cancelled(){return Err(Error::Cancelled);}
         let mut v = Visitor { trust, expected, manifest: None, bodies: Vec::new(), error: None };
         let parsed = evidence_frame::read_untrusted(input, &mut v);
         if let Some(e) = v.error { return Err(e); }
@@ -110,7 +172,21 @@ fn with_payloads<T>(
         manifest: f.manifest.manifest(),
         supplied_sequences: seq,
     }).collect();
-    revision_plan::plan_untrusted(&candidates).map_err(Error::Plan)?;
+    let plan=revision_plan::plan_untrusted(&candidates).map_err(Error::Plan)?;
+    let mut revisions=BTreeMap::<u64,RevisionCoverage>::new();
+    for frame in &frames {
+        let m=frame.manifest.manifest();
+        let r=revisions.entry(m.revision()).or_insert_with(||RevisionCoverage{
+            revision:m.revision(),issued_ms:m.issued_ms(),state:m.state(),observation_bounds:m.observation_bounds(),
+            coverage:m.coverage_entries().to_vec(),signer_kids:Vec::new(),
+        });
+        if !r.signer_kids.contains(frame.manifest.signer_kid()){r.signer_kids.push(*frame.manifest.signer_kid());}
+    }
+    let metadata=ArtifactMetadata{identity:plan.latest.identity().clone(),revisions:revisions.into_values().collect(),
+        chunks:plan.chunks.iter().map(|c|ChunkCoverage{sequence:c.descriptor.binding().sequence(),
+            interval:c.descriptor.binding().interval(),availability:c.descriptor.availability(),local:c.local,
+            published_ms:c.descriptor.published_ms()}).collect(),
+        root_kid:*trust.root_kid(),status_sequence:trust.status_sequence(),status_issued_ms:trust.status_issued_ms()};
 
     let mut unique = BTreeMap::<u64, (&SignatureCheckedManifest, &[u8])>::new();
     for frame in &frames {
@@ -122,9 +198,10 @@ fn with_payloads<T>(
             }
         }
     }
-    if unique.is_empty() { return Err(Error::NoPresent); }
+    if unique.is_empty() { return consume(&[],metadata); }
     let mut opened = BTreeMap::<u64, Zeroizing<Vec<u8>>>::new();
     for (&seq, &(m, body)) in &unique {
+        if cancelled(){return Err(Error::Cancelled);}
         let descriptor = m.manifest().descriptors().iter().find(|d| d.binding().sequence() == seq)
             .ok_or(Error::Authentication(signature_verification::Error::UnexpectedChunk))?;
         let plain = recipient.open_chunk(body, descriptor.binding().aad()).map_err(Error::Crypto)?;
@@ -139,5 +216,6 @@ fn with_payloads<T>(
             payloads.push(payload::Candidate { manifest: frame.manifest.manifest(), sequence: *seq, plaintext: plain.as_slice() });
         }
     }
-    consume(&payloads)
+    if cancelled(){return Err(Error::Cancelled);}
+    consume(&payloads,metadata)
 }

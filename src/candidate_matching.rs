@@ -136,6 +136,16 @@ pub fn prepare_structural_candidate(candidates:&[payload::Candidate<'_>])->Resul
     Ok(CandidateIndex{identity:p.identity,coverage:p.summary,data:IndexData{keys:p.keys,profiles,domains}})
 }
 
+/// A metadata-only selected artifact with authenticated unavailable chunks
+/// must be represented explicitly, not fabricated as a zero-match result.
+/// Structural constructor only; the candidate crypto caller must verify
+/// the revision union before using it.
+pub fn prepare_empty_structural_candidate(identity:&ArtifactIdentity)->CandidateIndex{
+    CandidateIndex{identity:identity.clone(),coverage:SyntheticSummary{unique_records:0,records_with_keys:0,
+        records_declared_missing_key:0,locally_recovered_key_records:0},data:IndexData{
+        keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new()}}
+}
+
 /// Completed candidate computation only. Does not claim current service
 /// coverage, exposure of natural persons, or clearance on a non-match.
 pub struct CandidateReport {
