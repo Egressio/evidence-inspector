@@ -188,7 +188,7 @@ mod tests {
             "state":if rev<6 {"draining"} else {"final"},"coverage":[],"chunks":desc})
     }
     fn parse(v: &Value) -> UntrustedManifest {
-        crate::manifest::parse_untrusted(&serde_json::to_vec(v).unwrap()).unwrap()
+        crate::manifest::parse_untrusted(&crate::canonical_json::test_encode(v)).unwrap()
     }
     fn input<'a>(m: &'a UntrustedManifest, seq: &'a [u64]) -> Candidate<'a> {
         Candidate { manifest:m, supplied_sequences:seq }

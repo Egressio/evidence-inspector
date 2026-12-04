@@ -369,7 +369,7 @@ mod tests {
             "revision":"1","scope_id":"s1","scope_label":"redacted","observation_start_ms":"10",
             "observation_end_ms":"20","state":"final","coverage":[],"chunks":[descriptor("1")]})
     }
-    fn parse(v: &Value) -> Result<UntrustedManifest, Error> { parse_untrusted(&serde_json::to_vec(v).unwrap()) }
+    fn parse(v: &Value) -> Result<UntrustedManifest, Error> { parse_untrusted(&crate::canonical_json::test_encode(v)) }
     fn kind(v: &Value) -> Error { parse(v).err().unwrap() }
 
     #[test]
@@ -377,7 +377,7 @@ mod tests {
         let m = parse(&manifest()).unwrap();
         assert_eq!(m.identity().site(), "example.invalid:8443");
         assert_eq!(m.revision(),1);
-        assert_eq!(m.descriptors()[0].binding().aad(),serde_json::to_vec(&binding("1")).unwrap());
+        assert_eq!(m.descriptors()[0].binding().aad(),crate::canonical_json::test_encode(&binding("1")));
         assert_eq!(m.descriptors()[0].availability(),Availability::Available);
     }
     #[test]

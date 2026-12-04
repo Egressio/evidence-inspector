@@ -42,6 +42,7 @@ pub enum Error {
     Type,
     Profile,
     KeyId,
+    PublicFixtureKey,
     Canonical(canonical_json::Error),
 }
 impl fmt::Display for Error {
@@ -77,7 +78,33 @@ pub(crate) fn decode(segment: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+// Public fixture signers are known compromised by construction. The
+// production-format decoder refuses them even before signature verification.
+// Future trust import must also reject the corresponding computed RFC 7638
+// thumbprints, including any public fixture root under a different label.
+const PUBLIC_FIXTURE_KIDS: [&str; 3] = [
+    "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+    "E0CSb-w15cUHJPSFMINrp2eDqDH0QLz9ijj-sqUNsSU",
+    "nEArpjG3kYMcxbdzInyGlBEYQUw7RfAfe3Tw1fZvAA0",
+];
+
+pub fn reject_public_fixture_key(kid: &[u8; 32]) -> Result<(), Error> {
+    if PUBLIC_FIXTURE_KIDS.iter().any(|known| URL_SAFE_NO_PAD.encode(kid) == *known) {
+        return Err(Error::PublicFixtureKey);
+    }
+    Ok(())
+}
+
 pub fn parse_untrusted(input: &[u8], expected: ObjectKind) -> Result<UntrustedJws<'_>, Error> {
+    let parsed = parse(input, expected.typ(), PROFILE, expected.max_bytes())?;
+    reject_public_fixture_key(parsed.key_id())?;
+    Ok(parsed)
+}
+
+// Only the compiled unit-test crate can exercise the exact production wire
+// syntax using known fixture keys. No feature or public bypass in releases.
+#[cfg(test)]
+pub(crate) fn parse_fixture(input: &[u8], expected: ObjectKind) -> Result<UntrustedJws<'_>, Error> {
     parse(input, expected.typ(), PROFILE, expected.max_bytes())
 }
 

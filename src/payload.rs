@@ -273,7 +273,7 @@ mod tests {
             "recipient_revision":"1","recipient_kid":URL_SAFE_NO_PAD.encode([1;32]),"revision":"1",
             "scope_id":"s1","scope_label":"redacted","observation_start_ms":"10","observation_end_ms":"20",
             "state":"final","coverage":coverage,"chunks":chunks});
-        manifest::parse_untrusted(&serde_json::to_vec(&v).unwrap()).unwrap()
+        manifest::parse_untrusted(&crate::canonical_json::test_encode(&v)).unwrap()
     }
     fn key()->Value {json!({"key_ref":"k1","authority":"a1","generation":"g1","epoch":"7","secret":URL_SAFE_NO_PAD.encode([3;32])})}
     fn record()->Value {json!({"id":"r1","key_ref":"k1","authority":"a1","generation":"g1","epoch":"7",
@@ -281,7 +281,7 @@ mod tests {
         "fingerprint":URL_SAFE_NO_PAD.encode([4;16]),"observed_ms":"15","outcome":"forwarded",
         "endpoint_template":null,"context_label":"random-label","ip_prefix":"192.0.2.0/24"})}
     fn payload(seq:u64,keys:Value,records:Value)->Vec<u8>{
-        serde_json::to_vec(&json!({"binding":binding(seq),"keys":keys,"records":records})).unwrap()
+        crate::canonical_json::test_encode(&json!({"binding":binding(seq),"keys":keys,"records":records}))
     }
     fn candidate<'a>(m:&'a UntrustedManifest,seq:u64,p:&'a [u8])->Candidate<'a>{
         Candidate{manifest:m,sequence:seq,plaintext:p}
