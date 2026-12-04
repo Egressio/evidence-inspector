@@ -1,0 +1,149 @@
+//! Candidate local status persistence for one independently authorized root.
+//! No root bootstrap from evidence, no automatic fallback to an older status.
+//! A privileged local rollback or removal of state is outside the threat model.
+use crate::{demo_reports, signature_verification::{self, CandidateTrust}};
+use std::{fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}};
+
+const MAX_STATUS: usize = 4 * 1024 * 1024;
+const MAX_UPDATES: usize = 256;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error { Io, InvalidDirectory, Busy, InvalidEntry, Limit, MissingState, Trust(signature_verification::Error), Publish }
+
+/// Exclusive lock for a caller-controlled local directory. A stale lock is
+/// deliberately not ignored; recovery requires an operator to establish
+/// that no other process is active. No automatic reinitialization.
+struct Lock(PathBuf);
+impl Drop for Lock {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+}
+
+fn lock(dir: &Path) -> Result<Lock, Error> {
+    if !fs::symlink_metadata(dir).map_err(|_| Error::Io)?.is_dir() {
+        return Err(Error::InvalidDirectory);
+    }
+    let path = dir.join(".lock");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    options.open(&path).map_err(|e| if e.kind()==std::io::ErrorKind::AlreadyExists {Error::Busy} else {Error::Io})?;
+    Ok(Lock(path))
+}
+fn read_status(path: &Path) -> Result<Vec<u8>, Error> {
+    let meta=fs::symlink_metadata(path).map_err(|_| Error::Io)?;
+    if !meta.is_file() || meta.len()>MAX_STATUS as u64 {return Err(Error::InvalidEntry);}
+    let mut options=OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        use nix::fcntl::OFlag;
+        options.custom_flags((OFlag::O_NOFOLLOW|OFlag::O_NONBLOCK|OFlag::O_NOCTTY).bits());
+    }
+    let f=options.open(path).map_err(|_| Error::Io)?;
+    if !f.metadata().map_err(|_| Error::Io)?.is_file(){return Err(Error::InvalidEntry);}
+    let mut bytes=Vec::new();
+    f.take((MAX_STATUS+1) as u64).read_to_end(&mut bytes).map_err(|_| Error::Io)?;
+    if bytes.is_empty() || bytes.len()>MAX_STATUS {return Err(Error::Limit);}
+    Ok(bytes)
+}
+
+/// Own the independently supplied baseline and a validated monotonic status.
+/// No caller may mutate the trust without the persistent update path.
+pub struct LocalTrust {
+    directory: PathBuf,
+    _lock: Lock,
+    trust: CandidateTrust,
+    updates: usize,
+    bytes: usize,
+    poisoned: bool,
+}
+impl LocalTrust {
+    /// Explicit first installation into a NEW private directory. Never
+    /// overwrite existing state. The independent root and signed baseline
+    /// must come from an authenticated release, not a bundle.
+    pub fn initialize(dir: &Path, root: &[u8], kid: &[u8;32], baseline: &[u8], floor: u64) -> Result<Self,Error> {
+        let trust=CandidateTrust::from_independent_root(root,kid,baseline,floor).map_err(Error::Trust)?;
+        if baseline.len()>MAX_STATUS {return Err(Error::Limit);}
+        let mut builder=fs::DirBuilder::new();
+        #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt; builder.mode(0o700);}
+        builder.create(dir).map_err(|_| Error::Io)?;
+        let guard=lock(dir)?;
+        // Baseline itself is persisted so a future release cannot silently
+        // discard a revocation by replacing the installed baseline.
+        let path=dir.join(format!("{:020}.jws",trust.status_sequence()));
+        demo_reports::write_new_bytes(baseline,&path).map_err(|_| Error::Publish)?;
+        Ok(Self{directory:dir.to_owned(),_lock:guard,trust,updates:1,bytes:baseline.len(),poisoned:false})
+    }
+
+    /// Replay all installed authenticated status snapshots. Any malformed
+    /// entry, conflicting sequence, unexpected file or missing state fails
+    /// closed. The new independently authenticated release baseline is
+    /// checked after replay so upgrades cannot un-revoke a signer.
+    pub fn open(dir:&Path,root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64)->Result<Self,Error>{
+        let guard=lock(dir)?;
+        let release=CandidateTrust::from_independent_root(root,kid,baseline,floor).map_err(Error::Trust)?;
+        let mut paths=Vec::new();
+        for entry in fs::read_dir(dir).map_err(|_| Error::Io)?{
+            let entry=entry.map_err(|_| Error::Io)?;
+            let name=entry.file_name();
+            if name==".lock"{continue;}
+            let name=name.to_str().ok_or(Error::InvalidEntry)?;
+            let digits=name.strip_suffix(".jws").ok_or(Error::InvalidEntry)?;
+            if digits.len()!=20 || !digits.bytes().all(|b|b.is_ascii_digit()){return Err(Error::InvalidEntry);}
+            let seq: u64=digits.parse().map_err(|_|Error::InvalidEntry)?;
+            if seq==0{return Err(Error::InvalidEntry);}
+            paths.push((seq,entry.path()));
+            if paths.len()>MAX_UPDATES{return Err(Error::Limit);}
+        }
+        paths.sort_by_key(|x|x.0);
+        let mut trust:Option<CandidateTrust>=None;
+        let mut bytes=0usize;
+        for (seq,path) in &paths{
+            let wire=read_status(path)?;
+            bytes=bytes.checked_add(wire.len()).ok_or(Error::Limit)?;
+            if bytes>MAX_BYTES{return Err(Error::Limit);}
+            if let Some(t)=trust.as_mut(){
+                t.advance_status(&wire).map_err(Error::Trust)?;
+                if t.status_sequence()!=*seq{return Err(Error::InvalidEntry);}
+            }else{
+                let t=CandidateTrust::from_independent_root(root,kid,&wire,*seq).map_err(Error::Trust)?;
+                if t.status_sequence()!=*seq{return Err(Error::InvalidEntry);}
+                trust=Some(t);
+            }
+        }
+        let trust=trust.ok_or(Error::MissingState)?;
+        let mut out=Self{directory:dir.to_owned(),_lock:guard,trust,updates:paths.len(),bytes,poisoned:false};
+        // A release baseline below the installed sequence must be a valid
+        // ancestor (revocation subset and non-regressing signed issue time).
+        if release.status_sequence()>out.trust.status_sequence(){
+            out.install(baseline)?;
+        }else{
+            out.trust.check_older_status(baseline).map_err(Error::Trust)?;
+        }
+        if out.trust.status_sequence()<floor{return Err(Error::Trust(signature_verification::Error::StatusRollback));}
+        Ok(out)
+    }
+    pub fn trust(&self)->Result<&CandidateTrust,Error>{
+        if self.poisoned{Err(Error::Publish)}else{Ok(&self.trust)}
+    }
+    pub fn install(&mut self,wire:&[u8])->Result<(),Error>{
+        if self.poisoned{return Err(Error::Publish);}
+        if wire.len()>MAX_STATUS{return Err(Error::Limit);}
+        let seq=self.trust.check_update(wire).map_err(Error::Trust)?;
+        if seq==self.trust.status_sequence(){return Ok(());}
+        let bytes=self.bytes.checked_add(wire.len()).ok_or(Error::Limit)?;
+        if self.updates>=MAX_UPDATES || bytes>MAX_BYTES{return Err(Error::Limit);}
+        let path=self.directory.join(format!("{seq:020}.jws"));
+        // Commit before exposing the new trust. Any ambiguous write failure
+        // poisons this session: reopen and validate state, never use old trust.
+        if demo_reports::write_new_bytes(wire,&path).is_err(){
+            self.poisoned=true;
+            return Err(Error::Publish);
+        }
+        if let Err(e)=self.trust.advance_status(wire){self.poisoned=true;return Err(Error::Trust(e));}
+        self.updates+=1;
+        self.bytes=bytes;
+        Ok(())
+    }
+}

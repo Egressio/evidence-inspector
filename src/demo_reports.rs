@@ -139,6 +139,16 @@ pub fn write_new(result:&DemoResult,format:Format,target:&Path)->Result<Durabili
     if target.extension().and_then(|s|s.to_str())!=Some(format.extension()){
         return Err(Error::InvalidTarget);
     }
+    let bytes=render(result,format)?;
+    write_new_bytes(&bytes,target)
+}
+
+/// Shared no-overwrite publication for bounded, explicitly requested local
+/// artifacts. Callers must validate the contents and target path. The parent
+/// and ancestors must be controlled by the local user.
+/// Windows ACL/privacy and hostile-filesystem behavior remain unqualified.
+pub fn write_new_bytes(bytes:&[u8],target:&Path)->Result<Durability,Error>{
+    if bytes.is_empty() || bytes.len()>16*1024*1024 {return Err(Error::InvalidTarget);}
     let parent=target.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if !fs::symlink_metadata(parent).map_err(io_error)?.is_dir(){return Err(Error::InvalidTarget);}
     match fs::symlink_metadata(target){
@@ -150,7 +160,6 @@ pub fn write_new(result:&DemoResult,format:Format,target:&Path)->Result<Durabili
     // The chosen destination and its ancestors must remain user-controlled.
     #[cfg(unix)]
     let directory=fs::File::open(parent).map_err(io_error)?;
-    let bytes=render(result,format)?;
     let (temp,mut file)=loop{
         let n=NEXT.fetch_add(1,Ordering::Relaxed);
         let path=parent.join(format!(".egressio-demo-{}-{n}.tmp",std::process::id()));
@@ -162,7 +171,7 @@ pub fn write_new(result:&DemoResult,format:Format,target:&Path)->Result<Durabili
             Err(e)=>return Err(io_error(e)),
         }
     };
-    let written=file.write_all(&bytes).and_then(|()|file.sync_all());
+    let written=file.write_all(bytes).and_then(|()|file.sync_all());
     drop(file);
     let publication=written.and_then(|()|fs::hard_link(&temp,target));
     let cleaned=fs::remove_file(&temp);

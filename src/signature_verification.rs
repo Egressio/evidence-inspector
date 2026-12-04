@@ -244,6 +244,31 @@ impl CandidateTrust {
     pub fn status_issued_ms(&self) -> u64 { self.status.issued_ms }
     pub fn root_kid(&self) -> &[u8; 32] { &self.root.kid }
 
+    /// Validate an update without changing the current trust; used for
+    /// durable publication before making the update visible.
+    pub(crate) fn check_update(&self, wire: &[u8]) -> Result<u64, Error> {
+        let next=Status::parse(&self.root,wire,self.mode)?;
+        if next.sequence<self.status.sequence{return Err(Error::StatusRollback);}
+        if next.sequence==self.status.sequence {
+            return if next.claims==self.status.claims{Ok(next.sequence)}else{Err(Error::StatusConflict)};
+        }
+        if next.issued_ms<self.status.issued_ms || !self.status.revoked.is_subset(&next.revoked){
+            return Err(Error::StatusRollback);
+        }
+        Ok(next.sequence)
+    }
+    /// Compare a separately authenticated release baseline with newer
+    /// installed status; reject conflicting or forgotten revocations.
+    pub(crate) fn check_older_status(&self,wire:&[u8])->Result<(),Error>{
+        let older=Status::parse(&self.root,wire,self.mode)?;
+        if older.sequence==self.status.sequence {
+            return if older.claims==self.status.claims{Ok(())}else{Err(Error::StatusConflict)};
+        }
+        if older.sequence>self.status.sequence || older.issued_ms>self.status.issued_ms
+            || !older.revoked.is_subset(&self.status.revoked){return Err(Error::StatusRollback);}
+        Ok(())
+    }
+
     /// Reject rollback, same-sequence conflicting claims, date regression
     /// and removal of any known revocation. Failed updates leave state intact.
     /// No persistence or root rollover is implied by successful update.
