@@ -32,7 +32,7 @@ def load_hpke_library():
         if not label.startswith("OpenSSL ") or version() < 0x30500000:
             raise SystemExit(f"OpenSSL 3.5+ with the HPKE C API is required; found {label}.")
         return library
-    except (OSError, AttributeError) as error:
+    except (OSError, AttributeError):
         raise SystemExit("OpenSSL 3.5+ with the HPKE C API is required; could not load a compatible libcrypto.") from None
 
 lib = load_hpke_library()
