@@ -2,11 +2,11 @@
 
 Open-source, offline forensic tool for verifying encrypted incident evidence produced by Egressio and identifying exposed personal data without uploading customer records.
 
-**Development only — use synthetic data.** The current increments validate local CSV structure and provide an untrusted binary evidence framing reader. No evidence verification, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
+**Development only — use synthetic data.** The current increments validate local CSV structure and provide untrusted binary evidence framing and canonical JSON/JWS validation. No evidence verification, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
 
 ## Run
 
-Rust 1.85 or newer. CI tests Rust 1.85.0 and stable on Windows, macOS and Linux. No runtime network access. The only direct external Rust dependency in this increment is Unix-only `nix` (with its transitive dependencies), for portable nonblocking open flags and safe file status operations; no external runtime command is needed to validate a CSV.
+Rust 1.85 or newer. CI tests Rust 1.85.0 and stable on Windows, macOS and Linux. No runtime network access. Direct dependencies are Unix-only `nix` for file operations, `base64` and `serde_json` for untrusted format validation; no external runtime command is needed to validate a CSV.
 
 ```sh
 cargo test --locked
@@ -31,7 +31,11 @@ The next proposed milestone is [EI-0: evidence exchange profile v1](docs/ei0-wir
 
 ### Evidence framing (library only)
 
-`evidence_frame::read_untrusted` reads the proposed EGRESS01 sequential binary framing. It checks big-endian lengths, metadata restricted to the base64url alphabet and dots (not full JWS syntax validation), positive strictly increasing chunk sequences, individual and cumulative byte caps, truncated input and exact EOF. It releases metadata buffers before reading chunks and reuses a single bounded ciphertext buffer, growing and initializing storage only when needed; it does not extract files, decompress, parse JWS/JSON, authenticate signatures or verify descriptor membership/digests. Consumers receive **untrusted** borrowed bytes and must treat callbacks as provisional even after structural success. A zero-chunk frame is structurally permissible; required-chunk and signed-gap semantics belong to later authenticated validation. No evidence CLI or production verifier is exposed. Tests exercise the actual 2048-chunk and 1 GiB encoded-file ceilings, including an exact-cap synthetic stream and rejection one byte over without reading the final body. Invalid reader-reported byte counts are distinguished from I/O failures. The draft limits are not qualified capacity claims. No new dependency.
+`evidence_frame::read_untrusted` reads the proposed EGRESS01 sequential binary framing. It checks big-endian lengths, metadata restricted to the base64url alphabet and dots (not full JWS syntax validation), positive strictly increasing chunk sequences, individual and cumulative byte caps, truncated input and exact EOF. It releases metadata buffers before reading chunks and reuses a single bounded ciphertext buffer, growing and initializing storage only when needed; it does not extract files, decompress, parse JWS/JSON, authenticate signatures or verify descriptor membership/digests. Consumers receive **untrusted** borrowed bytes and must treat callbacks as provisional even after structural success. A zero-chunk frame is structurally permissible; required-chunk and signed-gap semantics belong to later authenticated validation. No evidence CLI or production verifier is exposed. Tests exercise the actual 2048-chunk and 1 GiB encoded-file ceilings, including an exact-cap synthetic stream and rejection one byte over without reading the final body. Invalid reader-reported byte counts are distinguished from I/O failures. The draft limits are not qualified capacity claims. No additional dependency in the frame module.
+
+### Untrusted JWS and JSON (library only)
+
+The v1 number-free canonical JSON gate checks exact string serialization, UTF-16 member ordering, duplicate keys, depth, node and byte ceilings before materializing decoded JSON. Compact JWS decoding requires exactly three canonical unpadded base64url segments, the expected production type, the fixed Ed25519 algorithm, a 32-byte key ID, 64-byte signature and the expected payload profile. The reserved test type is not accepted by public entry points. This is format validation only: no signature, trust, certificate, application schema or cryptographic checks. No evidence verification command is exposed.
 
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 

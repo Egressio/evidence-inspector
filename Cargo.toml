@@ -6,6 +6,10 @@ rust-version = "1.85"
 license = "Apache-2.0"
 publish = false
 
+[dependencies]
+base64 = "0.21.7"
+serde_json = "1.0.134"
+
 [lints.rust]
 unsafe_code = "forbid"
 
