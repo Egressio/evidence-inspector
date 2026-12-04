@@ -3,3 +3,4 @@ pub mod csv_input;
 pub mod evidence_frame;
 pub mod canonical_json;
 pub mod jws;
+pub mod manifest;

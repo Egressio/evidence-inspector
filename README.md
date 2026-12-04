@@ -37,6 +37,10 @@ The next proposed milestone is [EI-0: evidence exchange profile v1](docs/ei0-wir
 
 The v1 number-free canonical JSON gate checks exact string serialization, UTF-16 member ordering, duplicate keys, depth, node and byte ceilings before materializing decoded JSON. Compact JWS decoding requires exactly three canonical unpadded base64url segments, the expected production type, the fixed Ed25519 algorithm, a 32-byte key ID, 64-byte signature and the expected payload profile. The reserved test type is not accepted by public entry points. This is format validation only: no signature, trust, certificate, application schema or cryptographic checks. No evidence verification command is exposed.
 
+### Manifest schema (library only)
+
+`manifest::parse_untrusted` checks exact fields, canonical decimal strings, identifier and byte encodings, observation and binding intervals, artifact-wide identity, sequence order, descriptor sizes, and coverage scope. It retains immutable descriptor bindings and exact proposed HPKE AAD for later verification. Availability is excluded from immutable-descriptor comparison. The reason registry remains provisional; this parser does not authorize signed gaps, establish authenticity or reconcile evidence. No new dependency.
+
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 
 Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. No server implementation is included.

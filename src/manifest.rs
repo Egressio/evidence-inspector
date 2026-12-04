@@ -1,0 +1,398 @@
+//! Structural v1 manifest schema and immutable descriptor validation.
+//! Every value in this module is untrusted. A structurally valid manifest
+//! is not a signed/authorized manifest and cannot authorize decryption.
+use crate::{canonical_json, evidence_frame, jws};
+use serde_json::{Map, Value};
+use std::fmt;
+
+const PROFILE: &str = "egressio-evidence-v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    Canonical,
+    Object,
+    Fields,
+    Type,
+    Profile,
+    Identifier,
+    Number,
+    Interval,
+    Bytes,
+    Enum,
+    Binding,
+    Sequence,
+    Limit,
+    Coverage,
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Untrusted evidence manifest: {self:?}")
+    }
+}
+impl std::error::Error for Error {}
+
+type Obj = Map<String, Value>;
+
+fn object<'a>(v: &'a Value, fields: &[&str]) -> Result<&'a Obj, Error> {
+    let o = v.as_object().ok_or(Error::Object)?;
+    if o.len() != fields.len() || !fields.iter().all(|f| o.contains_key(*f)) {
+        return Err(Error::Fields);
+    }
+    Ok(o)
+}
+fn string<'a>(v: &'a Value) -> Result<&'a str, Error> {
+    v.as_str().ok_or(Error::Type)
+}
+fn id(v: &Value, site: bool) -> Result<String, Error> {
+    let s = string(v)?;
+    let cap = if site { 512 } else { 128 };
+    if s.is_empty() || s.len() > cap || !s.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+            || site && matches!(b, b':' | b'[' | b']')
+    }) {
+        return Err(Error::Identifier);
+    }
+    Ok(s.to_owned())
+}
+pub(crate) fn decimal(v: &Value, positive: bool) -> Result<u64, Error> {
+    let s = string(v)?;
+    if s.is_empty() || s.len() > 20 || !s.bytes().all(|b| b.is_ascii_digit())
+        || (s.len() > 1 && s.starts_with('0')) {
+        return Err(Error::Number);
+    }
+    let n: u64 = s.parse().map_err(|_| Error::Number)?;
+    if positive && n == 0 { return Err(Error::Number); }
+    Ok(n)
+}
+fn nullable_decimal(v: &Value) -> Result<Option<u64>, Error> {
+    if v.is_null() { Ok(None) } else { decimal(v, false).map(Some) }
+}
+fn fixed<const N: usize>(v: &Value) -> Result<[u8; N], Error> {
+    let s = string(v)?;
+    if s.len() != (N * 8).div_ceil(6) { return Err(Error::Bytes); }
+    jws::decode(s.as_bytes()).map_err(|_| Error::Bytes)?.try_into().map_err(|_| Error::Bytes)
+}
+fn profile(v: &Value, expected: &str) -> Result<(), Error> {
+    if string(v)? != expected { return Err(Error::Profile); }
+    Ok(())
+}
+fn one_of(v: &Value, allowed: &[&str]) -> Result<String, Error> {
+    let s = string(v)?;
+    if !allowed.contains(&s) { return Err(Error::Enum); }
+    Ok(s.to_owned())
+}
+fn optional_enum(v: &Value, allowed: &[&str]) -> Result<Option<String>, Error> {
+    if v.is_null() { Ok(None) } else { one_of(v, allowed).map(Some) }
+}
+fn interval(start: u64, end: u64) -> Result<(), Error> {
+    if start >= end { Err(Error::Interval) } else { Ok(()) }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub struct ArtifactIdentity {
+    tenant: String,
+    site: String,
+    incident: String,
+    chain: String,
+    artifact: String,
+    capture: String,
+    recipient_revision: u64,
+    recipient_kid: [u8; 32],
+    scope_id: String,
+}
+impl ArtifactIdentity {
+    fn parse(o: &Obj) -> Result<Self, Error> {
+        Ok(Self {
+            tenant: id(&o["tenant"], false)?,
+            site: id(&o["site"], true)?,
+            incident: id(&o["incident"], false)?,
+            chain: id(&o["chain"], false)?,
+            artifact: id(&o["artifact"], false)?,
+            capture: id(&o["capture"], false)?,
+            recipient_revision: decimal(&o["recipient_revision"], true)?,
+            recipient_kid: fixed(&o["recipient_kid"])?,
+            scope_id: id(&o["scope_id"], false)?,
+        })
+    }
+    pub fn tenant(&self) -> &str { &self.tenant }
+    pub fn site(&self) -> &str { &self.site }
+    pub fn incident(&self) -> &str { &self.incident }
+    pub fn artifact(&self) -> &str { &self.artifact }
+    pub fn capture(&self) -> &str { &self.capture }
+    pub fn recipient_revision(&self) -> u64 { self.recipient_revision }
+    pub fn recipient_kid(&self) -> &[u8; 32] { &self.recipient_kid }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub struct Binding {
+    identity: ArtifactIdentity,
+    sequence: u64,
+    start_ms: u64,
+    end_ms: u64,
+    /// Exact canonical binding bytes for future HPKE AAD. All binding field
+    /// names are ASCII; serde_json's sorted object order is JCS for this
+    /// schema, and all values are scalar strings.
+    aad: Vec<u8>,
+}
+impl Binding {
+    fn parse(v: &Value) -> Result<Self, Error> {
+        let o = object(v, &[
+            "profile","tenant","site","incident","chain","artifact","capture",
+            "recipient_revision","recipient_kid","sequence","scope_id","start_ms",
+            "end_ms","payload_schema",
+        ])?;
+        profile(&o["profile"], PROFILE)?;
+        profile(&o["payload_schema"], "records-v1")?;
+        let start_ms = decimal(&o["start_ms"], false)?;
+        let end_ms = decimal(&o["end_ms"], false)?;
+        interval(start_ms, end_ms)?;
+        let aad = serde_json::to_vec(v).map_err(|_| Error::Binding)?;
+        canonical_json::validate_object(&aad).map_err(|_| Error::Canonical)?;
+        Ok(Self {
+            identity: ArtifactIdentity::parse(o)?,
+            sequence: decimal(&o["sequence"], true)?,
+            start_ms, end_ms, aad,
+        })
+    }
+    pub fn sequence(&self) -> u64 { self.sequence }
+    pub fn aad(&self) -> &[u8] { &self.aad }
+    pub fn interval(&self) -> (u64, u64) { (self.start_ms, self.end_ms) }
+    pub fn identity(&self) -> &ArtifactIdentity { &self.identity }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Availability { Available, Expired, Deleted }
+
+#[derive(Clone, Eq, PartialEq)]
+pub struct Descriptor {
+    binding: Binding,
+    bytes: u32,
+    digest: [u8; 32],
+    published_ms: u64,
+    availability: Availability,
+}
+impl Descriptor {
+    fn parse(v: &Value) -> Result<Self, Error> {
+        let o = object(v, &["binding","bytes","sha256","published_ms","availability"])?;
+        let bytes = u32::try_from(decimal(&o["bytes"], true)?).map_err(|_| Error::Bytes)?;
+        if !(evidence_frame::MIN_BODY_BYTES..=evidence_frame::MAX_BODY_BYTES).contains(&bytes) {
+            return Err(Error::Bytes);
+        }
+        let availability = match string(&o["availability"])? {
+            "available" => Availability::Available,
+            "expired" => Availability::Expired,
+            "deleted" => Availability::Deleted,
+            _ => return Err(Error::Enum),
+        };
+        Ok(Self {
+            binding: Binding::parse(&o["binding"])?,
+            bytes,
+            digest: fixed(&o["sha256"])?,
+            published_ms: decimal(&o["published_ms"], false)?,
+            availability,
+        })
+    }
+    pub fn binding(&self) -> &Binding { &self.binding }
+    pub fn bytes(&self) -> u32 { self.bytes }
+    pub fn digest(&self) -> &[u8; 32] { &self.digest }
+    pub fn published_ms(&self) -> u64 { self.published_ms }
+    pub fn availability(&self) -> Availability { self.availability }
+    /// Availability is signed mutable metadata, not immutable chunk identity.
+    pub fn same_immutable(&self, other: &Self) -> bool {
+        self.binding == other.binding && self.bytes == other.bytes
+            && self.digest == other.digest && self.published_ms == other.published_ms
+    }
+}
+
+struct Coverage {
+    start_ms: u64,
+    end_ms: u64,
+    scope_id: String,
+    _kind: Option<String>,
+    _outcome: Option<String>,
+    _state: String,
+    _reason: Option<String>,
+    _known_count: Option<u64>,
+    _key_ref: Option<String>,
+}
+impl Coverage {
+    fn parse(v: &Value) -> Result<Self, Error> {
+        let o = object(v, &["start_ms","end_ms","scope_id","kind","outcome","state","reason","known_count","key_ref"])?;
+        let start_ms = decimal(&o["start_ms"], false)?;
+        let end_ms = decimal(&o["end_ms"], false)?;
+        interval(start_ms, end_ms)?;
+        // The reason registry is still a producer-review item. Accept only
+        // opaque bounded identifiers here; no reason authorizes matching.
+        let reason = if o["reason"].is_null() { None } else { Some(id(&o["reason"], false)?) };
+        let key_ref = if o["key_ref"].is_null() { None } else { Some(id(&o["key_ref"], false)?) };
+        if reason.as_deref() == Some("missing_epoch_key") && key_ref.is_none() {
+            return Err(Error::Coverage);
+        }
+        Ok(Self {
+            start_ms, end_ms,
+            scope_id: id(&o["scope_id"], false)?,
+            _kind: optional_enum(&o["kind"], &["email","phone","iban","card"])?,
+            _outcome: optional_enum(&o["outcome"], &["observed_only","forwarded","uncertain"])?,
+            _state: one_of(&o["state"], &["complete","partial","pending","lost","unknown"])?,
+            _reason: reason,
+            _known_count: nullable_decimal(&o["known_count"])?,
+            _key_ref: key_ref,
+        })
+    }
+}
+
+/// No Debug to avoid accidental metadata logging. This is intentionally not
+/// named VerifiedManifest. It has no authorization or trust semantics.
+pub struct UntrustedManifest {
+    identity: ArtifactIdentity,
+    revision: u64,
+    issued_ms: u64,
+    issuer: String,
+    descriptors: Vec<Descriptor>,
+    observation_start_ms: u64,
+    observation_end_ms: Option<u64>,
+}
+impl UntrustedManifest {
+    pub fn identity(&self) -> &ArtifactIdentity { &self.identity }
+    pub fn revision(&self) -> u64 { self.revision }
+    pub fn issuer(&self) -> &str { &self.issuer }
+    pub fn issued_ms(&self) -> u64 { self.issued_ms }
+    pub fn descriptors(&self) -> &[Descriptor] { &self.descriptors }
+    pub fn observation_bounds(&self) -> (u64, Option<u64>) {
+        (self.observation_start_ms, self.observation_end_ms)
+    }
+}
+
+/// Validate a decoded canonical manifest payload. Not an authentication
+/// function. The caller still needs the exact JWS and a certified signer.
+pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
+    if payload.len() > evidence_frame::MAX_MANIFEST_BYTES as usize { return Err(Error::Limit); }
+    canonical_json::validate_object(payload).map_err(|_| Error::Canonical)?;
+    let root: Value = serde_json::from_slice(payload).map_err(|_| Error::Object)?;
+    let o = object(&root, &[
+        "profile","issuer","issued_ms","tenant","site","incident","chain","artifact",
+        "capture","recipient_revision","recipient_kid","revision","scope_id",
+        "scope_label","observation_start_ms","observation_end_ms","state","coverage","chunks",
+    ])?;
+    profile(&o["profile"], PROFILE)?;
+    let identity = ArtifactIdentity::parse(o)?;
+    let revision = decimal(&o["revision"], true)?;
+    let issued_ms = decimal(&o["issued_ms"], false)?;
+    let issuer = id(&o["issuer"], false)?;
+    let _scope_label = string(&o["scope_label"])?;
+    let start = decimal(&o["observation_start_ms"], false)?;
+    let end = nullable_decimal(&o["observation_end_ms"])?;
+    if let Some(end) = end { interval(start, end)?; }
+    let _state = one_of(&o["state"], &["admitting","draining","final"])?;
+    let entries = o["coverage"].as_array().ok_or(Error::Type)?;
+    for v in entries {
+        let c = Coverage::parse(v)?;
+        if c.scope_id != identity.scope_id || c.start_ms < start
+            || end.is_some_and(|e| c.end_ms > e) {
+            return Err(Error::Coverage);
+        }
+    }
+    let chunks = o["chunks"].as_array().ok_or(Error::Type)?;
+    if chunks.len() > evidence_frame::MAX_CHUNKS as usize { return Err(Error::Limit); }
+    let mut descriptors = Vec::new();
+    descriptors.try_reserve_exact(chunks.len()).map_err(|_| Error::Limit)?;
+    let mut previous = 0;
+    for v in chunks {
+        let d = Descriptor::parse(v)?;
+        if d.binding.identity != identity || d.binding.start_ms < start
+            || end.is_some_and(|e| d.binding.end_ms > e) {
+            return Err(Error::Binding);
+        }
+        if d.binding.sequence <= previous { return Err(Error::Sequence); }
+        previous = d.binding.sequence;
+        descriptors.push(d);
+    }
+    Ok(UntrustedManifest {
+        identity, revision, issued_ms, issuer, descriptors,
+        observation_start_ms: start, observation_end_ms: end,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    fn binding(seq: &str) -> Value {
+        json!({
+            "profile": PROFILE, "tenant":"tenant-test", "site":"example.invalid:8443",
+            "incident":"i1","chain":"c1","artifact":"a1","capture":"c2",
+            "recipient_revision":"1","recipient_kid": URL_SAFE_NO_PAD.encode([1;32]),
+            "scope_id":"s1","sequence":seq,"start_ms":"10","end_ms":"20",
+            "payload_schema":"records-v1"
+        })
+    }
+    fn descriptor(seq: &str) -> Value {
+        json!({"binding":binding(seq),"bytes":"49","sha256":URL_SAFE_NO_PAD.encode([2;32]),
+            "published_ms":"30","availability":"available"})
+    }
+    fn manifest() -> Value {
+        json!({"profile":PROFILE,"issuer":"issuer-test","issued_ms":"31","tenant":"tenant-test",
+            "site":"example.invalid:8443","incident":"i1","chain":"c1","artifact":"a1","capture":"c2",
+            "recipient_revision":"1","recipient_kid":URL_SAFE_NO_PAD.encode([1;32]),
+            "revision":"1","scope_id":"s1","scope_label":"redacted","observation_start_ms":"10",
+            "observation_end_ms":"20","state":"final","coverage":[],"chunks":[descriptor("1")]})
+    }
+    fn parse(v: &Value) -> Result<UntrustedManifest, Error> { parse_untrusted(&serde_json::to_vec(v).unwrap()) }
+    fn kind(v: &Value) -> Error { parse(v).err().unwrap() }
+
+    #[test]
+    fn exact_identity_and_aad() {
+        let m = parse(&manifest()).unwrap();
+        assert_eq!(m.identity().site(), "example.invalid:8443");
+        assert_eq!(m.revision(),1);
+        assert_eq!(m.descriptors()[0].binding().aad(),serde_json::to_vec(&binding("1")).unwrap());
+        assert_eq!(m.descriptors()[0].availability(),Availability::Available);
+    }
+    #[test]
+    fn canonical_decimals_and_intervals() {
+        for v in [json!(""),json!("01"),json!("-1"),json!("+1"),json!("18446744073709551616"),json!("0")] {
+            assert!(decimal(&v,true).is_err());
+        }
+        assert_eq!(decimal(&json!("18446744073709551615"),true).unwrap(),u64::MAX);
+        assert!(decimal(&json!(1),true).is_err());
+        for v in ["9","10"] {
+            let mut m = manifest(); m["observation_end_ms"]=json!(v);
+            assert_eq!(kind(&m),Error::Interval);
+        }
+        let mut m = manifest(); m["observation_end_ms"]=Value::Null;
+        assert!(parse(&m).is_ok());
+    }
+    #[test]
+    fn exact_fields_and_binding_must_agree() {
+        let mut m=manifest(); m["extra"]=json!("x"); assert_eq!(kind(&m),Error::Fields);
+        let mut m=manifest(); m["chunks"][0]["binding"]["site"]=json!("example.invalid");
+        assert_eq!(kind(&m),Error::Binding);
+        let mut m=manifest(); m["chunks"][0]["binding"]["end_ms"]=json!("21");
+        assert_eq!(kind(&m),Error::Binding);
+        let mut m=manifest(); m["chunks"]=json!([descriptor("1"),descriptor("1")]);
+        assert_eq!(kind(&m),Error::Sequence);
+        let mut m=manifest(); m["chunks"][0]["bytes"]=json!("48"); assert_eq!(kind(&m),Error::Bytes);
+    }
+    #[test]
+    fn availability_not_part_of_immutable_descriptor() {
+        let old=parse(&manifest()).unwrap();
+        let mut m=manifest(); m["chunks"][0]["availability"]=json!("expired");
+        let later=parse(&m).unwrap();
+        assert!(old.descriptors()[0].same_immutable(&later.descriptors()[0]));
+        m["chunks"][0]["published_ms"]=json!("32");
+        let changed=parse(&m).unwrap();
+        assert!(!old.descriptors()[0].same_immutable(&changed.descriptors()[0]));
+    }
+    #[test]
+    fn coverage_requires_consistent_scope_and_declared_missing_key_reference() {
+        let mut m=manifest();
+        m["coverage"]=json!([{"start_ms":"10","end_ms":"20","scope_id":"s1","kind":null,
+            "outcome":null,"state":"partial","reason":"missing_epoch_key","known_count":null,"key_ref":null}]);
+        assert_eq!(kind(&m),Error::Coverage);
+        m["coverage"][0]["key_ref"]=json!("k1");
+        assert!(parse(&m).is_ok());
+        m["coverage"][0]["scope_id"]=json!("s2");
+        assert_eq!(kind(&m),Error::Coverage);
+    }
+}
