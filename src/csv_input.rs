@@ -315,6 +315,32 @@ pub fn scan<R: BufRead>(
     delimiter: Delimiter,
     mut consume: impl FnMut(u64, &[String]),
 ) -> Result<Summary, CsvError> {
+    match scan_checked(input, delimiter, |number, fields| {
+        if number != 1 { consume(number, fields); }
+        Ok::<(), std::convert::Infallible>(())
+    }) {
+        Ok(summary) => Ok(summary),
+        Err(ScanError::Csv(e)) => Err(e),
+        Err(ScanError::Consumer(never)) => match never {},
+    }
+}
+
+#[derive(Debug)]
+pub enum ScanError<E> {
+    Csv(CsvError),
+    Consumer(E),
+}
+impl<E> From<CsvError> for ScanError<E> {
+    fn from(error: CsvError) -> Self { Self::Csv(error) }
+}
+
+/// Like scan, but delivers the validated header (record 1) and allows the
+/// consumer to stop immediately with its own error. Callbacks are provisional.
+pub fn scan_checked<R: BufRead, E>(
+    input: R,
+    delimiter: Delimiter,
+    mut consume: impl FnMut(u64, &[String]) -> Result<(), E>,
+) -> Result<Summary, ScanError<E>> {
     let mut r = Reader::new(input, delimiter)?;
     let header = r
         .record()?
@@ -335,12 +361,13 @@ pub fn scan<R: BufRead>(
                 header.start_line,
                 i + 1,
                 kind,
-            ));
+            ).into());
         }
     }
     drop(seen);
     let columns = header.fields.len();
     let mut alternative_unquoted = header.alternative_unquoted;
+    consume(header.number, &header.fields).map_err(ScanError::Consumer)?;
     drop(header);
     let mut rows = 0u64;
     while let Some(record) = r.record()? {
@@ -350,13 +377,13 @@ pub fn scan<R: BufRead>(
                 record.start_line,
                 record.fields.len().min(columns) + 1,
                 Kind::Shape,
-            ));
+            ).into());
         }
         rows = rows.checked_add(1).ok_or_else(|| {
             CsvError::at(record.number, record.start_line, 1, Kind::CounterOverflow)
         })?;
         alternative_unquoted |= record.alternative_unquoted;
-        consume(record.number, &record.fields);
+        consume(record.number, &record.fields).map_err(ScanError::Consumer)?;
     }
     let delimiter_warning = if columns != 1 {
         None
