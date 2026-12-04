@@ -147,3 +147,40 @@ impl LocalTrust {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+    use ed25519_dalek::{Signer,SigningKey};
+    use serde_json::json;
+    use sha2::{Digest,Sha256};
+    #[test]
+    fn restart_preserves_revocation_and_blocks_conflicting_state() {
+        // Not a published fixture key; only used in this local unit test.
+        let root=SigningKey::from_bytes(&[0x97;32]);
+        let jwk=serde_json::to_vec(&json!({"crv":"Ed25519","kty":"OKP","x":URL_SAFE_NO_PAD.encode(root.verifying_key().as_bytes())})).unwrap();
+        let kid:[u8;32]=Sha256::digest(&jwk).into();
+        let status=|seq:u64,revoked:bool|{
+            let h=json!({"alg":"Ed25519","kid":URL_SAFE_NO_PAD.encode(kid),"typ":"egressio-evidence-status-v1"});
+            let r=if revoked{vec![URL_SAFE_NO_PAD.encode([9;32])]}else{vec![]};
+            let p=json!({"profile":"egressio-evidence-v1","root_kid":URL_SAFE_NO_PAD.encode(kid),"sequence":seq.to_string(),"issued_ms":seq.to_string(),"revoked_signer_kids":r});
+            let input=format!("{}.{}",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&h).unwrap()),URL_SAFE_NO_PAD.encode(serde_json::to_vec(&p).unwrap()));
+            format!("{}.{}",input,URL_SAFE_NO_PAD.encode(root.sign(input.as_bytes()).to_bytes())).into_bytes()
+        };
+        let dir=std::env::temp_dir().join(format!("egressio-trust-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut store=LocalTrust::initialize(&dir,&jwk,&kid,&status(1,false),1).unwrap();
+        assert_eq!(LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).err(),Some(Error::Busy));
+        store.install(&status(2,true)).unwrap();
+        assert!(store.install(&status(3,false)).is_err());
+        assert_eq!(store.trust().unwrap().status_sequence(),2);
+        drop(store);
+        let reopened=LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).unwrap();
+        assert_eq!(reopened.trust().unwrap().status_sequence(),2);
+        drop(reopened);
+        assert!(LocalTrust::open(&dir,&jwk,&kid,&status(3,false),3).is_err());
+        fs::write(dir.join("00000000000000000003.jws"),b"corrupt").unwrap();
+        assert!(LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
