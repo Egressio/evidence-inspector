@@ -197,6 +197,27 @@ impl Parser<'_> {
     }
 }
 
+// Test builder for fixture objects with ASCII field names, independent of
+// serde_json's preserve_order feature. This is not a general JCS serializer.
+// Recursively insert object names in sorted order before serialization.
+#[cfg(test)]
+pub(crate) fn test_encode(value: &serde_json::Value) -> Vec<u8> {
+    use serde_json::Value;
+    fn sorted(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                assert!(map.keys().all(|key| key.is_ascii()));
+                let mut entries: Vec<_> = map.iter().collect();
+                entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+                Value::Object(entries.into_iter().map(|(k, v)| (k.clone(), sorted(v))).collect())
+            }
+            Value::Array(values) => Value::Array(values.iter().map(sorted).collect()),
+            _ => value.clone(),
+        }
+    }
+    serde_json::to_vec(&sorted(value)).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,25 +271,4 @@ mod tests {
         let huge = vec![b' '; MAX_JSON_BYTES + 1];
         assert_eq!(validate_object(&huge).unwrap_err().kind, Kind::Size);
     }
-}
-
-// Test builder for fixture objects with ASCII field names, independent of
-// serde_json's preserve_order feature. This is not a general JCS serializer.
-// Recursively insert object names in sorted order before serialization.
-#[cfg(test)]
-pub(crate) fn test_encode(value: &serde_json::Value) -> Vec<u8> {
-    use serde_json::Value;
-    fn sorted(value: &Value) -> Value {
-        match value {
-            Value::Object(map) => {
-                assert!(map.keys().all(|key| key.is_ascii()));
-                let mut entries: Vec<_> = map.iter().collect();
-                entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
-                Value::Object(entries.into_iter().map(|(k, v)| (k.clone(), sorted(v))).collect())
-            }
-            Value::Array(values) => Value::Array(values.iter().map(sorted).collect()),
-            _ => value.clone(),
-        }
-    }
-    serde_json::to_vec(&sorted(value)).unwrap()
 }
