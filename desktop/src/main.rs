@@ -178,6 +178,10 @@ impl App {
                     ui.monospace(column);ui.label(label);ui.end_row();
                 }
             });
+            ui.label(self.tr(
+                "Téléphone : utilisez le même format que sur le site. Les séparateurs sont ignorés, mais 06…, +33 6… et 0033 6… ne sont pas équivalents.",
+                "Phone: use the same number format as on the site. Separators are ignored, but 06…, +33 6… and 0033 6… are not equivalent.",
+            ));
             ui.label(self.tr("Le profil PII du proxy n'est pas encore intégré. L'exemple ne reproduit pas ses empreintes.",
                 "The shared proxy PII profile is not integrated. Demo fingerprints are not proxy-compatible."));
         });
