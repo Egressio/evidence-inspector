@@ -22,3 +22,5 @@ pub mod authenticated_selection;
 pub mod local_trust;
 
 pub mod candidate_matching;
+
+pub mod local_files;

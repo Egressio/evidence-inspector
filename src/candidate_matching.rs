@@ -8,7 +8,7 @@ use crate::{
     csv_input::{self, Delimiter, ScanError},
     demo_reconciliation::{Kind, Mapping, Outcomes},
     manifest::ArtifactIdentity,
-    payload::{self, KeyIdentity, SyntheticSummary},
+    payload::{self, KeyIdentity, SensitiveFingerprint, SyntheticSummary},
 };
 use std::{collections::{BTreeMap, BTreeSet}, io::BufRead};
 use zeroize::Zeroizing;
@@ -101,7 +101,7 @@ fn merge_outcomes(a:&mut Outcomes,b:Outcomes){
 fn outcome(s:&str)->Outcomes {
     Outcomes{forwarded:s=="forwarded",observed_only:s=="observed_only",uncertain:s=="uncertain"}
 }
-type Fingerprints = BTreeMap<[u8;16],Vec<Hit>>;
+type Fingerprints = BTreeMap<SensitiveFingerprint,Vec<Hit>>;
 
 /// Owns bounded in-memory key buffers. No Debug, Clone, key export,
 /// serialization, or public constructor accepting a bare fingerprint.
@@ -249,7 +249,7 @@ impl IndexData {
             return Err(Error::Mapping);
         }
         let mut report=CandidateReport{rows:0,mapped_fields:0,empty_fields:0,invalid_fields:0,no_key_fields:0,matches:Vec::new()};
-        let mut hashes=0usize;
+        let mut attempts=0usize;
         let mut total_hits=0usize;
         let result=csv_input::scan_checked(input,delimiter,|number,fields|{
             if cancelled(){return Err(Error::Cancelled);}
@@ -275,6 +275,8 @@ impl IndexData {
                     let profile=domain.profile();
                     if profile.kind!=map.kind{continue;}
                     compatible=true;
+                    attempts=attempts.checked_add(1).ok_or(Error::Limit)?;
+                    if attempts>MAX_HASHES{return Err(Error::Limit);}
                     let mut canonical=Zeroizing::new([0u8;MAX_CANONICAL]);
                     let n=match adapter.normalize(profile,cell,&mut canonical){
                         Ok(n) if (1..=MAX_CANONICAL).contains(&n)=>n,
@@ -282,11 +284,9 @@ impl IndexData {
                         Err(InvalidCell)=>continue,
                     };
                     accepted=true;
-                    hashes=hashes.checked_add(1).ok_or(Error::Limit)?;
-                    if hashes>MAX_HASHES{return Err(Error::Limit);}
                     let key=self.keys.get(&domain.key).ok_or(Error::Adapter)?;
                     let digest=blake3::keyed_hash(key,&canonical[..n]);
-                    let fp:[u8;16]=digest.as_bytes()[..16].try_into().map_err(|_|Error::Adapter)?;
+                    let fp=SensitiveFingerprint(digest.as_bytes()[..16].try_into().map_err(|_|Error::Adapter)?);
                     if let Some(found)=index.get(&fp){
                         total_hits=total_hits.checked_add(found.len()).ok_or(Error::Limit)?;
                         if total_hits>MAX_HITS{return Err(Error::Limit);}

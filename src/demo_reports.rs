@@ -148,7 +148,7 @@ pub fn write_new(result:&DemoResult,format:Format,target:&Path)->Result<Durabili
 /// and ancestors must be controlled by the local user.
 /// Windows ACL/privacy and hostile-filesystem behavior remain unqualified.
 pub fn write_new_bytes(bytes:&[u8],target:&Path)->Result<Durability,Error>{
-    if bytes.is_empty() || bytes.len()>16*1024*1024 {return Err(Error::InvalidTarget);}
+    if bytes.is_empty() || bytes.len()>MAX_REPORT_BYTES {return Err(Error::InvalidTarget);}
     let parent=target.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if !fs::symlink_metadata(parent).map_err(io_error)?.is_dir(){return Err(Error::InvalidTarget);}
     match fs::symlink_metadata(target){

@@ -2,7 +2,7 @@
 //! No root bootstrap from evidence, no automatic fallback to an older status.
 //! A privileged local rollback or removal of state is outside the threat model.
 use crate::{demo_reports, signature_verification::{self, CandidateTrust}};
-use std::{fs::{self, File, OpenOptions}, io::Read, path::{Path, PathBuf}};
+use std::{fs::{self, OpenOptions}, io::Read, path::{Path, PathBuf}};
 
 const MAX_STATUS: usize = 4 * 1024 * 1024;
 const MAX_UPDATES: usize = 256;
@@ -157,8 +157,12 @@ mod tests {
     use sha2::{Digest,Sha256};
     #[test]
     fn restart_preserves_revocation_and_blocks_conflicting_state() {
-        // Not a published fixture key; only used in this local unit test.
-        let root=SigningKey::from_bytes(&[0x97;32]);
+        // Ephemeral per-process unit-test seed, never a production RNG.
+        use std::hash::{BuildHasher,RandomState};
+        let random=RandomState::new();
+        let mut seed=[0u8;32];
+        for (i,word) in seed.chunks_exact_mut(8).enumerate(){word.copy_from_slice(&random.hash_one(i).to_ne_bytes());}
+        let root=SigningKey::from_bytes(&seed);
         let jwk=serde_json::to_vec(&json!({"crv":"Ed25519","kty":"OKP","x":URL_SAFE_NO_PAD.encode(root.verifying_key().as_bytes())})).unwrap();
         let kid:[u8;32]=Sha256::digest(&jwk).into();
         let status=|seq:u64,revoked:bool|{

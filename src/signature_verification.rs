@@ -174,6 +174,7 @@ impl Status {
 
 /// Independent expected identity from the authenticated console, not copied
 /// from the incoming bundle by the verifier. All fields are exact matches.
+#[derive(Clone,Copy)]
 pub struct ExpectedArtifact<'a> {
     pub tenant: &'a str,
     pub site: &'a str,
@@ -240,6 +241,7 @@ impl CandidateTrust {
         Ok(Self { root, status, mode })
     }
 
+    pub fn status_fingerprint(&self)->[u8;32]{digest(&self.status.claims)}
     pub fn status_sequence(&self) -> u64 { self.status.sequence }
     pub fn status_issued_ms(&self) -> u64 { self.status.issued_ms }
     pub fn root_kid(&self) -> &[u8; 32] { &self.root.kid }

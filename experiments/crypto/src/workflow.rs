@@ -24,7 +24,7 @@ pub struct ArtifactInput<'a>{
 }
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Error{
-    Selection,Limit,Cancelled,
+    Selection,Limit,Cancelled,TrustSnapshot,
     Evidence{artifact:usize,error:checked_payload::Error},
     Match(candidate_matching::Error),
 }
@@ -59,10 +59,13 @@ pub fn reconcile<R:BufRead>(
     if artifacts.is_empty() || artifacts.len()>MAX_ARTIFACTS{return Err(Error::Selection);}
     let tenant=artifacts[0].expected.tenant;
     let mut identifiers=std::collections::BTreeSet::new();
+    let mut roots=std::collections::BTreeMap::new();
     let mut bytes=0usize;
     let mut files=0usize;
     for a in artifacts{
         if a.expected.tenant!=tenant || !identifiers.insert(a.expected.artifact){return Err(Error::Selection);}
+        let digest=a.trust.status_fingerprint();
+        if let Some(old)=roots.insert(*a.trust.root_kid(),digest){if old!=digest{return Err(Error::TrustSnapshot);}}
         files=files.checked_add(a.frames.len()).ok_or(Error::Limit)?;
         for b in a.frames{bytes=bytes.checked_add(b.len()).ok_or(Error::Limit)?;}
         if files>MAX_FILES||bytes>MAX_INPUT_BYTES{return Err(Error::Limit);}

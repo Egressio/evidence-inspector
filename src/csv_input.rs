@@ -1,6 +1,7 @@
 //! Strict streaming CSV parser with bounded logical records and fields.
 //! No normalisation or spreadsheet interpretation. Consumers must treat rows
 //! as provisional until the complete scan succeeds. Not a qualified release.
+use zeroize::{Zeroize,Zeroizing};
 use std::{
     collections::HashSet,
     fmt,
@@ -102,7 +103,7 @@ enum State {
 
 // No Debug: record contents must not be printed by diagnostics.
 struct Record {
-    fields: Vec<String>,
+    fields: Zeroizing<Vec<String>>,
     number: u64,
     start_line: u64,
     alternative_unquoted: bool,
@@ -117,6 +118,7 @@ struct Reader<R> {
     line: u64,
     next_line: u64,
 }
+impl<R> Drop for Reader<R>{fn drop(&mut self){self.prefix.zeroize();}}
 impl<R: BufRead> Reader<R> {
     fn error(&self, column: usize, kind: Kind) -> CsvError {
         CsvError::at(self.row, self.line, column, kind)
@@ -189,6 +191,13 @@ impl<R: BufRead> Reader<R> {
         if field.len() == MAX_FIELD {
             return Err(self.error(column, Kind::FieldLimit));
         }
+        if field.len()==field.capacity(){
+            let capacity=field.capacity().saturating_mul(2).max(64).min(MAX_FIELD);
+            let mut next=Vec::with_capacity(capacity);
+            next.extend_from_slice(field);
+            let mut old=std::mem::replace(field,next);
+            old.zeroize();
+        }
         field.push(b);
         Ok(())
     }
@@ -198,10 +207,10 @@ impl<R: BufRead> Reader<R> {
         if column > MAX_COLUMNS {
             return Err(self.error(column, Kind::ColumnLimit));
         }
-        row.push(
-            String::from_utf8(std::mem::take(field))
-                .map_err(|_| self.error(column, Kind::Utf8))?,
-        );
+        let value=String::from_utf8(std::mem::take(field)).map_err(|e|{
+            let mut bytes=e.into_bytes();bytes.zeroize();self.error(column,Kind::Utf8)
+        })?;
+        row.push(value);
         Ok(())
     }
 
@@ -211,8 +220,8 @@ impl<R: BufRead> Reader<R> {
         loop {
             let start_line = self.next_line;
             let mut state = State::Start;
-            let mut fields = Vec::new();
-            let mut field = Vec::new();
+            let mut fields = Zeroizing::new(Vec::new());
+            let mut field = Zeroizing::new(Vec::new());
             let mut bytes = 0;
             let mut alternative_unquoted = false;
             let mut blank = false;
@@ -309,7 +318,8 @@ pub struct Summary {
 /// The callback receives exact fields one logical nonblank record at a time.
 /// The first nonblank record is the header (1). Do not commit any output
 /// from callbacks until this function succeeds. This development version
-/// does not claim secret memory zeroisation.
+/// wipes owned field buffers on a best-effort basis; callers still own
+/// their input buffers and OS/compiler/library copies are not covered.
 pub fn scan<R: BufRead>(
     input: R,
     delimiter: Delimiter,

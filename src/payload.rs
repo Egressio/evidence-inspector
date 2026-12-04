@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, BTreeSet}, fmt, net::IpAddr};
 
 const MAX_KEYS: usize = 2048;
 const MAX_RECORDS: usize = 100_000;
-const MAX_TOTAL_RECORDS: usize = 1_000_000;
+const MAX_TOTAL_RECORDS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -132,13 +132,17 @@ fn prefix(v:&Value) -> Result<Option<String>,Error> {
     }
     Ok(Some(raw.to_owned()))
 }
+#[derive(Clone,Eq,PartialEq,Ord,PartialOrd)]
+pub(crate) struct SensitiveFingerprint(pub(crate) [u8;16]);
+impl Drop for SensitiveFingerprint{fn drop(&mut self){self.0.zeroize();}}
+
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct Record {
     pub(crate) reference:String,
     pub(crate) identity:KeyIdentity,
     pub(crate) detector:String,
     pub(crate) normalization:String,
-    pub(crate) fingerprint:[u8;16],
+    pub(crate) fingerprint:SensitiveFingerprint,
     pub(crate) observed_ms:u64,
     pub(crate) outcome:String,
     endpoint:Option<String>,
@@ -161,7 +165,7 @@ impl Record {
             // Registry validation and normalisation parity are separate gates.
             detector:manifest::id(&o["detector_version"],false)?,
             normalization:manifest::id(&o["normalization_version"],false)?,
-            fingerprint:manifest::fixed(&o["fingerprint"])?,
+            fingerprint:SensitiveFingerprint(manifest::fixed(&o["fingerprint"])?),
             observed_ms,
             outcome:manifest::one_of(&o["outcome"],&["observed_only","forwarded","uncertain"])?,
             endpoint:optional_text(&o["endpoint_template"])?,
