@@ -64,3 +64,7 @@ Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. 
 ### EI-2 exact matching foundation (synthetic only)
 
 `demo_reconciliation::run_demo` executes a bounded exact-match index and streaming CSV scan on an embedded fictional dataset. It preserves row identity, deduplicates values within a row, retains outcome flags and synthetic scope provenance, checks mapping at the header and stops on consumer error/cancellation. The fixture-only SHA-256 adapter is explicitly not Egressio PII fingerprinting. No caller-supplied evidence or CSV can reach this demo; a shared licensed producer normalizer/hash adapter, authenticated payload handling and secret-memory qualification are required before real reconciliation.
+
+### EI-3 local reports (synthetic only)
+
+`cargo run --locked -- demo-report pdf demo.pdf` (also csv/json) runs the embedded fixture and explicitly writes a new file. CSV contains row/field/scope references and outcome flags only; JSON and single-page PDF contain counts and limitations. No raw values, keys or matchable hashes. The PDF renderer is bounded and intentionally limited to fixed ASCII demo text and counts. Each export uses create-new, owner-only Unix permissions, sync, same-directory hard-link publication without overwrite, and explicit cleanup failure; hard-link support and a trusted private destination are required. No claim of Windows ACL qualification or commercial release readiness.
