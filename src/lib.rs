@@ -20,3 +20,5 @@ mod synthetic_envelope_tests;
 pub mod authenticated_selection;
 
 pub mod local_trust;
+
+pub mod candidate_matching;

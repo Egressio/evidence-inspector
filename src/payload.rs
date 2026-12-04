@@ -4,6 +4,7 @@
 //! plaintext must not be passed before secret-memory handling is qualified.
 use crate::{canonical_json, manifest::{self, Binding, UntrustedManifest}};
 use serde_json::Value;
+use zeroize::{Zeroize, Zeroizing};
 use std::{collections::{BTreeMap, BTreeSet}, fmt, net::IpAddr};
 
 const MAX_KEYS: usize = 2048;
@@ -35,14 +36,14 @@ impl From<manifest::Error> for Error {
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
-struct KeyIdentity {
+pub(crate) struct KeyIdentity {
     // Tenant is fixed by the validated artifact identity for this entire run.
-    site: String,
-    kind: String,
-    hash_version: String,
-    authority: String,
-    generation: String,
-    epoch: u32,
+    pub(crate) site: String,
+    pub(crate) kind: String,
+    pub(crate) hash_version: String,
+    pub(crate) authority: String,
+    pub(crate) generation: String,
+    pub(crate) epoch: u32,
 }
 impl KeyIdentity {
     fn parse(o: &manifest::Obj, site: &str) -> Result<Self, Error> {
@@ -59,7 +60,7 @@ impl KeyIdentity {
 struct Key {
     reference: String,
     identity: KeyIdentity,
-    value_key: [u8;32],
+    value_key: Zeroizing<[u8;32]>,
 }
 impl Key {
     fn parse(v: &Value, binding: &Binding) -> Result<Self, Error> {
@@ -69,9 +70,48 @@ impl Key {
         Ok(Self {
             reference:manifest::id(&o["key_ref"],false)?,
             identity:KeyIdentity::parse(o, &site)?,
-            value_key:manifest::fixed(&o["value_key"])?,
+            value_key:decode_value_key(&o["value_key"])?,
         })
     }
+}
+// Best-effort wiping of the parsed tree, including malformed schema
+// returns. The canonical gate runs first; serde_json internals/allocator
+// copies and OS memory remain separate qualification requirements.
+struct WipingValue(Value);
+impl Drop for WipingValue {
+    fn drop(&mut self) {
+        fn wipe(v: &mut Value) {
+            match v {
+                Value::String(s) => s.zeroize(),
+                Value::Array(a) => a.iter_mut().for_each(wipe),
+                Value::Object(o) => {
+                    for (mut key, mut value) in std::mem::take(o) {
+                        key.zeroize();
+                        wipe(&mut value);
+                    }
+                }
+                _ => (),
+            }
+        }
+        wipe(&mut self.0);
+    }
+}
+fn decode_value_key(v:&Value)->Result<Zeroizing<[u8;32]>,Error>{
+    use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+    let text=manifest::string(v)?;
+    if text.len()!=43 || !text.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){
+        return Err(Error::Schema);
+    }
+    let mut scratch=Zeroizing::new([0u8;33]);
+    if URL_SAFE_NO_PAD.decode_slice(text,&mut scratch[..]).map_err(|_|Error::Schema)?!=32{
+        return Err(Error::Schema);
+    }
+    let mut key=Zeroizing::new([0u8;32]);
+    key.copy_from_slice(&scratch[..32]);
+    let mut encoded=Zeroizing::new([0u8;43]);
+    if URL_SAFE_NO_PAD.encode_slice(&key[..],&mut encoded[..]).map_err(|_|Error::Schema)?!=43
+        || encoded[..]!=text.as_bytes()[..] {return Err(Error::Schema);}
+    Ok(key)
 }
 fn optional_id(v:&Value) -> Result<Option<String>,Error> {
     if v.is_null() { Ok(None) } else { Ok(Some(manifest::id(v,false)?)) }
@@ -93,14 +133,14 @@ fn prefix(v:&Value) -> Result<Option<String>,Error> {
     Ok(Some(raw.to_owned()))
 }
 #[derive(Clone, Eq, PartialEq)]
-struct Record {
-    reference:String,
-    identity:KeyIdentity,
-    detector:String,
-    normalization:String,
-    fingerprint:[u8;16],
-    observed_ms:u64,
-    outcome:String,
+pub(crate) struct Record {
+    pub(crate) reference:String,
+    pub(crate) identity:KeyIdentity,
+    pub(crate) detector:String,
+    pub(crate) normalization:String,
+    pub(crate) fingerprint:[u8;16],
+    pub(crate) observed_ms:u64,
+    pub(crate) outcome:String,
     endpoint:Option<String>,
     context:Option<String>,
     prefix:Option<String>,
@@ -157,10 +197,23 @@ struct RecordState {
 /// unqualified. On real evidence the caller would first verify all JWS,
 /// descriptors and AEAD, and use a memory-safe secret handling design.
 pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummary,Error> {
+    validate_for_index(candidates).map(|p|p.summary)
+}
+
+/// Validated structure only, not a signature/AEAD proof. Private to the
+/// crate; no key export or successful real-data result at this boundary.
+pub(crate) struct ValidatedPayload {
+    pub(crate) summary: SyntheticSummary,
+    pub(crate) identity: manifest::ArtifactIdentity,
+    pub(crate) keys: BTreeMap<KeyIdentity,Zeroizing<[u8;32]>>,
+    pub(crate) records: Vec<(String,Record)>,
+}
+
+pub(crate) fn validate_for_index(candidates:&[Candidate<'_>]) -> Result<ValidatedPayload,Error> {
     if candidates.is_empty() || candidates.len()>2048 { return Err(Error::Limit); }
     let identity=candidates[0].manifest.identity();
     let mut refs:BTreeMap<String,KeyIdentity>=BTreeMap::new();
-    let mut value_keys:BTreeMap<KeyIdentity,[u8;32]>=BTreeMap::new();
+    let mut value_keys:BTreeMap<KeyIdentity,Zeroizing<[u8;32]>>=BTreeMap::new();
     let mut keys_present:BTreeMap<String,KeyIdentity>=BTreeMap::new();
     let mut records:BTreeMap<String,RecordState>=BTreeMap::new();
     let mut total=0usize;
@@ -183,8 +236,8 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
         // Re-evaluate the coverage claim for each selected occurrence, even
         // when the body is identical, to preserve missing-key semantics.
         canonical_json::validate_object(c.plaintext).map_err(|_|Error::Canonical)?;
-        let value:Value=serde_json::from_slice(c.plaintext).map_err(|_|Error::Canonical)?;
-        let o=manifest::object(&value,&["binding","keys","records"])?;
+        let value=WipingValue(serde_json::from_slice(c.plaintext).map_err(|_|Error::Canonical)?);
+        let o=manifest::object(&value.0,&["binding","keys","records"])?;
         let binding=Binding::parse(&o["binding"])?;
         if &binding!=descriptor.binding() { return Err(Error::Binding); }
         let keys=o["keys"].as_array().ok_or(Error::Schema)?;
@@ -197,7 +250,7 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
             local_keys.insert(k.reference.clone());
             check_ref(&mut refs,&k.reference,&k.identity)?;
             if let Some(old)=value_keys.get(&k.identity) {
-                if old!=&k.value_key { return Err(Error::SecretConflict); }
+                if old[..]!=k.value_key[..] { return Err(Error::SecretConflict); }
             } else {
                 if value_keys.len()>=MAX_KEYS { return Err(Error::Limit); }
                 value_keys.insert(k.identity.clone(),k.value_key);
@@ -233,18 +286,20 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
         unique_records:records.len(),records_with_keys:0,
         records_declared_missing_key:0,locally_recovered_key_records:0,
     };
-    for state in records.values() {
-        let r=&state.record;
+    let mut matchable=Vec::new();
+    for (id,state) in records {
+        let r=state.record;
         // A missing reference cannot silently alias a different reference,
         // even if the full identity happens to be known elsewhere.
         if keys_present.get(&r.reference)==Some(&r.identity) {
             summary.records_with_keys+=1;
             if state.some_occurrence_declares_gap { summary.locally_recovered_key_records+=1; }
+            matchable.push((id,r));
         } else if state.all_occurrences_declare_gap {
             summary.records_declared_missing_key+=1;
         } else { return Err(Error::MissingKey); }
     }
-    Ok(summary)
+    Ok(ValidatedPayload{summary,identity:identity.clone(),keys:value_keys,records:matchable})
 }
 fn check_ref(refs:&mut BTreeMap<String,KeyIdentity>,reference:&str,identity:&KeyIdentity)->Result<(),Error>{
     if let Some(old)=refs.get(reference) {
