@@ -1,2 +1,3 @@
-//! Development-only local CSV input. No evidence verification or matching.
+//! Development-only CSV input and untrusted evidence framing. No evidence verification or matching.
 pub mod csv_input;
+pub mod evidence_frame;
