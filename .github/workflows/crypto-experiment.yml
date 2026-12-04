@@ -14,15 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.85.0 --profile minimal
-      - run: cargo +1.85.0 test --manifest-path experiments/crypto/Cargo.toml
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: crypto-lock-${{ matrix.os }}
-          path: experiments/crypto/Cargo.lock
-      - name: Lockfile
-        if: always() && runner.os == 'Linux'
-        run: |
-          echo BEGIN_CARGO_LOCK
-          cat experiments/crypto/Cargo.lock
-          echo END_CARGO_LOCK
+      - run: cargo +1.85.0 test --manifest-path experiments/crypto/Cargo.toml --locked
+      - run: git diff --exit-code -- experiments/crypto/Cargo.lock
