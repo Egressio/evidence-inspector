@@ -23,6 +23,7 @@ pub enum Error {
     Sequence,
     Limit,
     Coverage,
+    PublicationTime,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -40,7 +41,7 @@ fn object<'a>(v: &'a Value, fields: &[&str]) -> Result<&'a Obj, Error> {
     }
     Ok(o)
 }
-fn string<'a>(v: &'a Value) -> Result<&'a str, Error> {
+fn string(v: &Value) -> Result<&str, Error> {
     v.as_str().ok_or(Error::Type)
 }
 fn id(v: &Value, site: bool) -> Result<String, Error> {
@@ -118,6 +119,8 @@ impl ArtifactIdentity {
     pub fn site(&self) -> &str { &self.site }
     pub fn incident(&self) -> &str { &self.incident }
     pub fn artifact(&self) -> &str { &self.artifact }
+    pub fn chain(&self) -> &str { &self.chain }
+    pub fn scope_id(&self) -> &str { &self.scope_id }
     pub fn capture(&self) -> &str { &self.capture }
     pub fn recipient_revision(&self) -> u64 { self.recipient_revision }
     pub fn recipient_kid(&self) -> &[u8; 32] { &self.recipient_kid }
@@ -240,6 +243,9 @@ impl Coverage {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum State { Admitting, Draining, Final }
+
 /// No Debug to avoid accidental metadata logging. This is intentionally not
 /// named VerifiedManifest. It has no authorization or trust semantics.
 pub struct UntrustedManifest {
@@ -248,6 +254,8 @@ pub struct UntrustedManifest {
     revision: u64,
     issued_ms: u64,
     issuer: String,
+    state: State,
+    scope_label: String,
     descriptors: Vec<Descriptor>,
     observation_start_ms: u64,
     observation_end_ms: Option<u64>,
@@ -257,6 +265,8 @@ impl UntrustedManifest {
     pub fn identity(&self) -> &ArtifactIdentity { &self.identity }
     pub fn revision(&self) -> u64 { self.revision }
     pub fn issuer(&self) -> &str { &self.issuer }
+    pub fn state(&self) -> State { self.state }
+    pub fn scope_label(&self) -> &str { &self.scope_label }
     pub fn issued_ms(&self) -> u64 { self.issued_ms }
     pub fn descriptors(&self) -> &[Descriptor] { &self.descriptors }
     pub fn observation_bounds(&self) -> (u64, Option<u64>) {
@@ -280,11 +290,17 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
     let revision = decimal(&o["revision"], true)?;
     let issued_ms = decimal(&o["issued_ms"], false)?;
     let issuer = id(&o["issuer"], false)?;
-    let _scope_label = string(&o["scope_label"])?;
+    let scope_label = string(&o["scope_label"])?.to_owned();
     let start = decimal(&o["observation_start_ms"], false)?;
     let end = nullable_decimal(&o["observation_end_ms"])?;
     if let Some(end) = end { interval(start, end)?; }
-    let _state = one_of(&o["state"], &["admitting","draining","final"])?;
+    let state = match string(&o["state"])? {
+        "admitting" => State::Admitting,
+        "draining" => State::Draining,
+        "final" => State::Final,
+        _ => return Err(Error::Enum),
+    };
+    if state == State::Final && end.is_none() { return Err(Error::Interval); }
     let entries = o["coverage"].as_array().ok_or(Error::Type)?;
     for v in entries {
         let c = Coverage::parse(v)?;
@@ -300,6 +316,7 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
     let mut previous = 0;
     for v in chunks {
         let d = Descriptor::parse(v)?;
+        if d.published_ms > issued_ms { return Err(Error::PublicationTime); }
         if d.binding.identity != identity || d.binding.start_ms < start
             || end.is_some_and(|e| d.binding.end_ms > e) {
             return Err(Error::Binding);
@@ -310,7 +327,7 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
     }
     Ok(UntrustedManifest {
         claims: payload.to_vec(),
-        identity, revision, issued_ms, issuer, descriptors,
+        identity, revision, issued_ms, issuer, state, scope_label, descriptors,
         observation_start_ms: start, observation_end_ms: end,
     })
 }
@@ -364,6 +381,8 @@ mod tests {
             assert_eq!(kind(&m),Error::Interval);
         }
         let mut m = manifest(); m["observation_end_ms"]=Value::Null;
+        assert_eq!(kind(&m), Error::Interval);
+        m["state"]=json!("admitting");
         assert!(parse(&m).is_ok());
     }
     #[test]
@@ -383,6 +402,7 @@ mod tests {
         let mut m=manifest(); m["chunks"][0]["availability"]=json!("expired");
         let later=parse(&m).unwrap();
         assert!(old.descriptors()[0].same_immutable(&later.descriptors()[0]));
+        m["issued_ms"]=json!("32");
         m["chunks"][0]["published_ms"]=json!("32");
         let changed=parse(&m).unwrap();
         assert!(!old.descriptors()[0].same_immutable(&changed.descriptors()[0]));
@@ -398,4 +418,18 @@ mod tests {
         m["coverage"][0]["scope_id"]=json!("s2");
         assert_eq!(kind(&m),Error::Coverage);
     }
+    #[test]
+    fn state_scope_and_publication_time() {
+        let m = parse(&manifest()).unwrap();
+        assert_eq!(m.state(), State::Final);
+        assert_eq!(m.scope_label(), "redacted");
+        assert_eq!(m.identity().chain(), "c1");
+        assert_eq!(m.identity().scope_id(), "s1");
+        let mut m = manifest();
+        m["chunks"][0]["published_ms"] = json!("32");
+        assert_eq!(kind(&m), Error::PublicationTime);
+        m["issued_ms"] = json!("32");
+        assert!(parse(&m).is_ok());
+    }
+
 }

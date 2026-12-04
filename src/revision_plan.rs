@@ -3,7 +3,7 @@
 //! eventually come from authenticated, digest-checked bodies, not filenames.
 //! These plans may be used for development only; never grant decryption or
 //! treat a claimed gap as genuine without verifying every selected manifest.
-use crate::manifest::{Availability, Descriptor, UntrustedManifest};
+use crate::manifest::{Availability, Descriptor, State, UntrustedManifest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -22,6 +22,11 @@ pub enum Error {
     UnexpectedBody,
     MissingRequiredBody,
     MissingLatestDescriptor,
+    AvailabilityRegression,
+    StateRegression,
+    ChunkAfterFinal,
+    IssueTimeRegression,
+    FinalBoundsChanged,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -96,6 +101,36 @@ pub fn plan_untrusted<'a>(candidates: &[Candidate<'a>]) -> Result<UntrustedPlan<
             }
         }
     }
+    // Compare every adjacent selected revision in numeric order, irrespective
+    // of selection order. Missing intermediate revisions cannot be inferred.
+    let mut previous: Option<&UntrustedManifest> = None;
+    for &current in manifests.values() {
+        if let Some(old) = previous {
+            if current.issued_ms() < old.issued_ms() { return Err(Error::IssueTimeRegression); }
+            if current.state() < old.state() { return Err(Error::StateRegression); }
+            if old.state() == State::Final {
+                if current.observation_bounds() != old.observation_bounds() {
+                    return Err(Error::FinalBoundsChanged);
+                }
+                if current.descriptors().len() > old.descriptors().len() {
+                    return Err(Error::ChunkAfterFinal);
+                }
+            }
+            for d in old.descriptors() {
+                let seq = d.binding().sequence();
+                let i = current.descriptors().binary_search_by_key(&seq, |d| d.binding().sequence())
+                    .map_err(|_| Error::MissingLatestDescriptor)?;
+                let next = &current.descriptors()[i];
+                if d.availability() != Availability::Available && next.availability() == Availability::Available {
+                    return Err(Error::AvailabilityRegression);
+                }
+            }
+            if old.state() == State::Final && current.descriptors().iter().any(|d| {
+                old.descriptors().binary_search_by_key(&d.binding().sequence(), |p| p.binding().sequence()).is_err()
+            }) { return Err(Error::ChunkAfterFinal); }
+        }
+        previous = Some(current);
+    }
     let latest = *manifests.last_key_value().ok_or(Error::Empty)?.1;
     // The draft requires explicit signed availability for historical chunks
     // while the manifest exists. Silence in a later revision is not expiry.
@@ -141,7 +176,7 @@ mod tests {
             "tenant":"t1","site":"example.invalid","incident":"i1","chain":"c1","artifact":"a1","capture":"c2",
             "recipient_revision":"1","recipient_kid":kid,"revision":rev.to_string(),"scope_id":"s1",
             "scope_label":"redacted","observation_start_ms":"10","observation_end_ms":"20",
-            "state":"final","coverage":[],"chunks":desc})
+            "state":if rev<6 {"draining"} else {"final"},"coverage":[],"chunks":desc})
     }
     fn parse(v: &Value) -> UntrustedManifest {
         crate::manifest::parse_untrusted(&serde_json::to_vec(v).unwrap()).unwrap()
@@ -188,4 +223,29 @@ mod tests {
         let b=parse(&v);
         assert_eq!(plan_untrusted(&[input(&a,&[1]),input(&b,&[])]).err(),Some(Error::Identity));
     }
+    #[test]
+    fn rejects_invalid_history_in_revision_order() {
+        let a = parse(&manifest(3,&[(1,"expired")]));
+        let b = parse(&manifest(6,&[(1,"available")]));
+        assert_eq!(plan_untrusted(&[input(&b,&[1]),input(&a,&[])]).err(),Some(Error::AvailabilityRegression));
+        let a = parse(&manifest(3,&[(1,"deleted")]));
+        assert_eq!(plan_untrusted(&[input(&a,&[]),input(&b,&[1])]).err(),Some(Error::AvailabilityRegression));
+
+        let mut v=manifest(3,&[(1,"available")]); v["state"]=json!("final");
+        let a=parse(&v);
+        let b=parse(&manifest(6,&[(1,"available"),(2,"available")]));
+        assert_eq!(plan_untrusted(&[input(&a,&[1]),input(&b,&[1,2])]).err(),Some(Error::ChunkAfterFinal));
+        let mut v=manifest(6,&[(1,"available")]); v["state"]=json!("draining");
+        let b=parse(&v);
+        assert_eq!(plan_untrusted(&[input(&a,&[1]),input(&b,&[1])]).err(),Some(Error::StateRegression));
+        let mut v=manifest(6,&[(1,"available")]); v["issued_ms"]=json!("39");
+        let b=parse(&v);
+        assert_eq!(plan_untrusted(&[input(&b,&[1]),input(&a,&[1])]).err(),Some(Error::IssueTimeRegression));
+        let mut v=manifest(6,&[(1,"expired")]); v["observation_end_ms"]=json!("21");
+        let b=parse(&v);
+        assert_eq!(plan_untrusted(&[input(&a,&[1]),input(&b,&[])]).err(),Some(Error::FinalBoundsChanged));
+        let b=parse(&manifest(6,&[(1,"expired")]));
+        assert!(plan_untrusted(&[input(&a,&[1]),input(&b,&[])]).is_ok());
+    }
+
 }
