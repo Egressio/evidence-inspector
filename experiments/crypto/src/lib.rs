@@ -2,6 +2,7 @@
 //! Do not use customer secrets in this experiment.
 
 pub mod recipient;
+pub mod checked_payload;
 #[cfg(test)]
 mod tests {
     use age::secrecy::SecretString;

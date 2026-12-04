@@ -79,6 +79,29 @@ impl Recipient {
         Self::unlock_with_bounds(file, tenant, passphrase, MIN_WORK, MAX_WORK)
     }
 
+    // Internal only. The caller must first check the signed descriptor
+    // and recipient binding. No generic decryption command or public bytes.
+    pub(crate) fn open_chunk(&self, body: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+        use hpke::{aead::{AeadTag, ChaCha20Poly1305}, kdf::HkdfSha256, OpModeR};
+        const MAX_BODY: usize = 8 * 1024 * 1024 + 48;
+        if !(49..=MAX_BODY).contains(&body.len()) { return Err(Error::Limit); }
+        let (enc, ct) = body.split_at(32);
+        let mut prime = [0xffu8; 32];
+        prime[0] = 0xed;
+        prime[31] = 0x7f;
+        if enc.iter().rev().cmp(prime.iter().rev()).is_ge() { return Err(Error::Key); }
+        let sk = <Kem as KemTrait>::PrivateKey::from_bytes(self.secret.as_ref()).map_err(|_| Error::Key)?;
+        let enc = <Kem as KemTrait>::EncappedKey::from_bytes(enc).map_err(|_| Error::Key)?;
+        let mut ctx = hpke::setup_receiver::<ChaCha20Poly1305, HkdfSha256, Kem>(
+            &OpModeR::Base, &sk, &enc, b"egressio-evidence-v1/chunk"
+        ).map_err(|_| Error::Decrypt)?;
+        let (ciphertext, tag) = ct.split_at(ct.len() - 16);
+        let mut plaintext = Zeroizing::new(ciphertext.to_vec());
+        let tag = AeadTag::<ChaCha20Poly1305>::from_bytes(tag).map_err(|_| Error::Decrypt)?;
+        ctx.open_in_place_detached(plaintext.as_mut_slice(), aad, &tag).map_err(|_| Error::Decrypt)?;
+        Ok(plaintext)
+    }
+
     fn encode_plaintext(&self) -> Zeroizing<String> {
         // Exact canonical field order. Only the secret string is sensitive;
         // append it directly to the wiping buffer without a JSON Value.
@@ -232,4 +255,92 @@ mod tests {
         let extra = [b"-----BEGIN AGE ENCRYPTED FILE-----\n".as_slice(), file.as_slice()].concat();
         assert_eq!(check_header(&extra, 4, 4), Err(Error::Header));
     }
+
+    #[test]
+    fn signed_frame_opens_only_for_bound_recipient_and_valid_body() {
+        use crate::checked_payload::{validate_candidate, Error as CheckedError};
+        use ed25519_dalek::{Signer, SigningKey};
+        use egressio_evidence::signature_verification::{CandidateTrust, ExpectedArtifact, Error as AuthError};
+        use serde_json::{json, Value};
+
+        fn fresh_signer() -> SigningKey {
+            let mut seed = Zeroizing::new([0u8;32]);
+            OsRng.try_fill_bytes(seed.as_mut()).unwrap();
+            SigningKey::from_bytes(&seed)
+        }
+        fn jwk(key: &SigningKey) -> Value {
+            json!({"crv":"Ed25519","kty":"OKP","x":URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes())})
+        }
+        fn kid(key: &SigningKey) -> [u8;32] {
+            Sha256::digest(serde_json::to_vec(&jwk(key)).unwrap()).into()
+        }
+        fn sign(v: &Value, key: &SigningKey, typ: &str) -> Vec<u8> {
+            let header = json!({"alg":"Ed25519","kid":URL_SAFE_NO_PAD.encode(kid(key)),"typ":typ});
+            let input = format!("{}.{}", URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap()),
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap()));
+            let sig = key.sign(input.as_bytes());
+            format!("{}.{}",input,URL_SAFE_NO_PAD.encode(sig.to_bytes())).into_bytes()
+        }
+        fn claims(wire: &str) -> Value {
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(wire.split('.').nth(1).unwrap()).unwrap()).unwrap()
+        }
+        // Fresh temporary signing keys, not a bypass for published fixture
+        // roots. The published fixture ciphertext is unchanged.
+        let root = fresh_signer();
+        let signer = fresh_signer();
+        let status = sign(&json!({"profile":"egressio-evidence-v1","root_kid":URL_SAFE_NO_PAD.encode(kid(&root)),
+            "sequence":"1","issued_ms":"50","revoked_signer_kids":[]}), &root, "egressio-evidence-status-v1");
+        let trust = CandidateTrust::from_independent_root(&serde_json::to_vec(&jwk(&root)).unwrap(), &kid(&root), &status, 1).unwrap();
+        let f: Value = serde_json::from_str(include_str!("../../../fixtures/synthetic-envelope-v1.json")).unwrap();
+        let hex = f["recipient_secret_hex"].as_str().unwrap();
+        let secret = Zeroizing::new(std::array::from_fn(|i| u8::from_str_radix(&hex[2*i..2*i+2],16).unwrap()));
+        let recipient = Recipient::from_secret("test-tenant", secret).unwrap();
+        let recipient_kid = recipient.kid();
+        let expected = ExpectedArtifact { tenant:"test-tenant", site:"shop.example.invalid:8443", incident:"test-incident",
+            chain:"test-chain", artifact:"test-artifact", capture:"test-capture", scope_id:"test-scope",
+            recipient_revision:1, recipient_kid:&recipient_kid };
+        let mut cert = claims(f["certificate_jws"].as_str().unwrap());
+        cert["public_jwk"] = jwk(&signer);
+        cert["subject_kid"] = json!(URL_SAFE_NO_PAD.encode(kid(&signer)));
+        let cert = sign(&cert,&root,"egressio-evidence-signer-v1");
+        let manifest = claims(f["manifest_jws"].as_str().unwrap());
+        let signed = sign(&manifest,&signer,"egressio-evidence-manifest-v1");
+        let body = URL_SAFE_NO_PAD.decode(f["chunk_body_b64"].as_str().unwrap()).unwrap();
+        let frame = |wire: &[u8], body: &[u8]| {
+            let mut bytes = egressio_evidence::evidence_frame::MAGIC.to_vec();
+            for field in [wire, cert.as_slice()] {
+                bytes.extend_from_slice(&(field.len() as u32).to_be_bytes());
+                bytes.extend_from_slice(field);
+            }
+            bytes.extend_from_slice(&1u32.to_be_bytes());
+            bytes.extend_from_slice(&1u64.to_be_bytes());
+            bytes.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(body);
+            bytes
+        };
+        let valid = frame(&signed,&body);
+        let got = validate_candidate(&[&valid],&trust,&expected,&recipient).unwrap();
+        assert_eq!(got.unique_records,1);
+        assert_eq!(got.records_with_keys,1);
+        let wrong = Recipient::generate("test-tenant").unwrap();
+        assert_eq!(validate_candidate(&[&valid],&trust,&expected,&wrong),Err(CheckedError::Recipient));
+        let mut bad = valid.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert_eq!(validate_candidate(&[&valid,&bad],&trust,&expected,&recipient),Err(CheckedError::Authentication(AuthError::BodyDigest)));
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        assert_eq!(validate_candidate(&[&trailing],&trust,&expected,&recipient),
+            Err(CheckedError::Frame(egressio_evidence::evidence_frame::Kind::TrailingBytes)));
+        // A modified ciphertext with a new valid signed digest must still
+        // fail the AEAD check, not reach the plaintext parser.
+        let mut bad_body = body.clone();
+        *bad_body.last_mut().unwrap() ^= 1;
+        let mut changed = manifest;
+        changed["chunks"][0]["sha256"] = json!(URL_SAFE_NO_PAD.encode(Sha256::digest(&bad_body)));
+        let changed = sign(&changed,&signer,"egressio-evidence-manifest-v1");
+        let bad_tag = frame(&changed,&bad_body);
+        assert_eq!(validate_candidate(&[&bad_tag],&trust,&expected,&recipient),
+            Err(CheckedError::Crypto(Error::Decrypt)));
+    }
+
 }
