@@ -82,6 +82,10 @@ impl Recipient {
     // Internal only. The caller must first check the signed descriptor
     // and recipient binding. No generic decryption command or public bytes.
     pub(crate) fn open_chunk(&self, body: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+        self.open_domain(body, aad, b"egressio-evidence-v1/chunk")
+    }
+
+    fn open_domain(&self, body: &[u8], aad: &[u8], info: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
         use hpke::{aead::{AeadTag, ChaCha20Poly1305}, kdf::HkdfSha256, OpModeR};
         const MAX_BODY: usize = 8 * 1024 * 1024 + 48;
         if !(49..=MAX_BODY).contains(&body.len()) { return Err(Error::Limit); }
@@ -93,13 +97,49 @@ impl Recipient {
         let sk = <Kem as KemTrait>::PrivateKey::from_bytes(self.secret.as_ref()).map_err(|_| Error::Key)?;
         let enc = <Kem as KemTrait>::EncappedKey::from_bytes(enc).map_err(|_| Error::Key)?;
         let mut ctx = hpke::setup_receiver::<ChaCha20Poly1305, HkdfSha256, Kem>(
-            &OpModeR::Base, &sk, &enc, b"egressio-evidence-v1/chunk"
+            &OpModeR::Base, &sk, &enc, info
         ).map_err(|_| Error::Decrypt)?;
         let (ciphertext, tag) = ct.split_at(ct.len() - 16);
         let mut plaintext = Zeroizing::new(ciphertext.to_vec());
         let tag = AeadTag::<ChaCha20Poly1305>::from_bytes(tag).map_err(|_| Error::Decrypt)?;
         ctx.open_in_place_detached(plaintext.as_mut_slice(), aad, &tag).map_err(|_| Error::Decrypt)?;
         Ok(plaintext)
+    }
+
+    /// Candidate challenge response, only after signature/purpose checks.
+    /// No generic plaintext returned; submit manually to the authenticated
+    /// console. The server alone can activate an enrollment.
+    pub fn answer_challenge(
+        &self, trust: &egressio_evidence::signature_verification::CandidateTrust,
+        expected: &egressio_evidence::signature_verification::ExpectedEnrollment<'_>,
+        wrapper: &[u8], now_ms: u64,
+    ) -> Result<Zeroizing<String>, Error> {
+        if wrapper.len() > 32 * 1024 { return Err(Error::Limit); }
+        egressio_evidence::canonical_json::validate_object(wrapper).map_err(|_| Error::Payload)?;
+        let value: serde_json::Value = serde_json::from_slice(wrapper).map_err(|_| Error::Payload)?;
+        let object = value.as_object().ok_or(Error::Payload)?;
+        if object.len() != 2 { return Err(Error::Payload); }
+        let challenge = object.get("challenge").and_then(serde_json::Value::as_str).ok_or(Error::Payload)?;
+        let certificate = object.get("certificate").and_then(serde_json::Value::as_str).ok_or(Error::Payload)?;
+        if certificate.len() > 16 * 1024 { return Err(Error::Limit); }
+        let checked = trust.verify_challenge(certificate.as_bytes(),challenge.as_bytes(),expected,now_ms)
+            .map_err(|_| Error::Payload)?;
+        if checked.tenant() != self.tenant || checked.recipient_kid() != &self.kid() {
+            return Err(Error::Key);
+        }
+        let mut body = [0u8;80];
+        body[..32].copy_from_slice(checked.enc());
+        body[32..].copy_from_slice(checked.ciphertext());
+        let answer = self.open_domain(&body, checked.aad(), b"egressio-evidence-v1/recipient-challenge")?;
+        if answer.len() != 32 { return Err(Error::Payload); }
+        // Every identifier has already passed the strict ASCII ID grammar.
+        // Canonical sorted keys; do not materialize the answer in a JSON tree.
+        let mut response = Zeroizing::new(String::with_capacity(1024));
+        response.push_str(r#"{"answer":""#);
+        URL_SAFE_NO_PAD.encode_string(answer.as_slice(), &mut *response);
+        response.push_str(&format!(r#"","challenge_id":"{}","enrollment_id":"{}","profile":"egressio-evidence-v1","recipient_kid":"{}","tenant":"{}"}}"#,
+            checked.challenge_id(), checked.enrollment_id(), URL_SAFE_NO_PAD.encode(self.kid()), self.tenant));
+        Ok(response)
     }
 
     fn encode_plaintext(&self) -> Zeroizing<String> {
