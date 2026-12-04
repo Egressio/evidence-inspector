@@ -146,3 +146,6 @@ pub mod workflow;
 pub mod workflow_reports;
 
 pub mod file_workflow;
+
+#[cfg(feature="qualification-demo")]
+pub mod qualification_demo;

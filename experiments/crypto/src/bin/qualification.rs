@@ -1,0 +1,18 @@
+//! Development-only synthetic qualification executable. No external inputs.
+use egressio_crypto_experiment::{qualification_demo,workflow_reports};
+use egressio_evidence::demo_reports::Format;
+use std::{path::Path,process::ExitCode};
+fn main()->ExitCode{
+    let args:Vec<_>=std::env::args_os().skip(1).collect();
+    if args.len()!=3||args[0]!="demo-report"{
+        eprintln!("Usage: evidence-qualification demo-report <csv|json|pdf> <new-absolute-path>");
+        return ExitCode::from(2);
+    }
+    let format=match args[1].to_str(){Some("csv")=>Format::Csv,Some("json")=>Format::Json,Some("pdf")=>Format::Pdf,_=>return ExitCode::from(2)};
+    let target=Path::new(&args[2]);if !target.is_absolute(){eprintln!("Select an absolute output path.");return ExitCode::from(2);}
+    let run=match qualification_demo::run(||false,|_|{}){Ok(r)=>r,Err(e)=>{eprintln!("Synthetic qualification failed: {e:?}");return ExitCode::FAILURE;}};
+    match workflow_reports::write_new(&run,format,target){
+        Ok(d)=>{println!("Synthetic qualification report written: {d:?}. No customer evidence processed.");ExitCode::SUCCESS}
+        Err(e)=>{eprintln!("Report publication failed: {e:?}. A target may exist after a finalization error.");ExitCode::FAILURE}
+    }
+}

@@ -16,6 +16,17 @@ serde_json = "1.0.134"
 rand_core = { version = "0.9", features = ["os_rng"] }
 sha2 = "=0.10.9"
 
+blake3 = { version = "=1.8.8", optional = true }
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"], optional = true }
+
+[features]
+qualification-demo = ["dep:blake3", "dep:ed25519-dalek"]
+
+[[bin]]
+name = "evidence-qualification"
+path = "src/bin/qualification.rs"
+required-features = ["qualification-demo"]
+
 [dev-dependencies]
 blake3 = "=1.8.8"
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
