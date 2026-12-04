@@ -2,8 +2,8 @@
 //! No customer data import, key or trust provisioning. Real-data controls
 //! stay disabled until the cryptographic and producer parity gates pass.
 use eframe::egui::{self, Color32, RichText, Frame, Margin, Stroke};
-use egressio_evidence::{demo_reconciliation::{self, DemoResult}, demo_reports::{self, Format}};
-use std::{path::Path, sync::{Arc, atomic::{AtomicBool,AtomicU64,Ordering},mpsc}, time::Duration};
+use egressio_evidence::{demo_reconciliation::{self, DemoResult}, demo_reports::{self, Durability, Format}};
+use std::{ffi::{OsStr,OsString},path::Path, sync::{Arc, atomic::{AtomicBool,AtomicU64,Ordering},mpsc}, time::Duration};
 
 const MIDNIGHT:Color32=Color32::from_rgb(19,15,40);
 const IRIS:Color32=Color32::from_rgb(169,139,255);
@@ -14,6 +14,32 @@ enum Page { Keys, Reconcile, Results }
 enum Language { Fr, En }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Filter { All, Forwarded, Observed, Uncertain }
+
+fn has_flag(args:&[OsString],flag:&str)->bool{
+    args.iter().any(|a|a.as_os_str()==OsStr::new(flag))
+}
+
+// Select the actual egui theme, rather than editing whichever style was
+// active before the first native input frame. System-theme events cannot
+// override the explicit application preference.
+fn apply_palette(ctx:&egui::Context,dark:bool){
+    let theme=if dark{egui::Theme::Dark}else{egui::Theme::Light};
+    let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
+    v.panel_fill=if dark{MIDNIGHT}else{Color32::from_rgb(246,245,250)};
+    v.window_fill=if dark{Color32::from_rgb(29,24,53)}else{Color32::WHITE};
+    v.selection.bg_fill=if dark{IRIS}else{Color32::from_rgb(93,61,214)};
+    v.override_text_color=Some(if dark{Color32::from_rgb(237,233,255)}else{MIDNIGHT});
+    let mut style=(*ctx.style_of(theme)).clone();
+    style.visuals=v;
+    style.spacing.item_spacing=egui::vec2(12.,10.);
+    style.spacing.button_padding=egui::vec2(14.,8.);
+    ctx.set_style_of(theme,style);
+    ctx.set_theme(theme);
+}
+
+fn absolute_export_path(path:&str)->bool{
+    Path::new(path).is_absolute()
+}
 
 struct Work {
     cancel:Arc<AtomicBool>,
@@ -36,33 +62,25 @@ struct App {
 }
 impl App {
     fn new(cc:&eframe::CreationContext<'_>)->Self{
-        let args:Vec<_>=std::env::args().skip(1).collect();
-        let dark=args.iter().any(|a|a=="--dark");
-        let language=if args.iter().any(|a|a=="--en"){Language::En}else{Language::Fr};
-        let page=if args.iter().any(|a|a=="--reconcile"||a=="--results"){Page::Reconcile}else{Page::Keys};
+        let args:Vec<_>=std::env::args_os().skip(1).collect();
+        let dark=has_flag(&args,"--dark");
+        let language=if has_flag(&args,"--en"){Language::En}else{Language::Fr};
+        let page=if has_flag(&args,"--reconcile")||has_flag(&args,"--results"){Page::Reconcile}else{Page::Keys};
         let mut app=Self{language,page,dark,work:None,result:None,filter:Filter::All,notice:None,
             export_path:String::new(),format:Format::Pdf,export_status:None};
         app.apply_theme(&cc.egui_ctx);
-        if args.iter().any(|a|a=="--results"){app.start();}
+        if has_flag(&args,"--results"){app.start();}
         app
     }
     fn tr(&self,fr:&'static str,en:&'static str)->&'static str {
         if self.language==Language::Fr{fr}else{en}
     }
     fn apply_theme(&self,ctx:&egui::Context){
-        let mut v=if self.dark{egui::Visuals::dark()}else{egui::Visuals::light()};
-        v.panel_fill=if self.dark{MIDNIGHT}else{Color32::from_rgb(246,245,250)};
-        v.window_fill=if self.dark{Color32::from_rgb(29,24,53)}else{Color32::WHITE};
-        v.selection.bg_fill=if self.dark{IRIS}else{Color32::from_rgb(93,61,214)};
-        v.override_text_color=Some(if self.dark{Color32::from_rgb(237,233,255)}else{MIDNIGHT});
-        let mut style=(*ctx.style()).clone();style.visuals=v;
-        style.spacing.item_spacing=egui::vec2(12.,10.);
-        style.spacing.button_padding=egui::vec2(14.,8.);
-        ctx.set_style(style);
+        apply_palette(ctx,self.dark);
     }
     fn card(&self)->Frame{
         Frame::new().fill(if self.dark{Color32::from_rgb(29,24,53)}else{Color32::WHITE})
-            .stroke(Stroke::new(1.,if self.dark{Color32::from_rgb(68,59,96)}else{Color32::from_rgb(221,217,233)}))
+            .stroke(Stroke::new(1.0_f32,if self.dark{Color32::from_rgb(68,59,96)}else{Color32::from_rgb(221,217,233)}))
             .corner_radius(12).inner_margin(Margin::same(18))
     }
     fn action(&self,ui:&mut egui::Ui,text:&str,enabled:bool)->bool{
@@ -212,11 +230,23 @@ impl App {
             ui.horizontal(|ui|{
                 for f in [Format::Pdf,Format::Json,Format::Csv]{if ui.selectable_label(self.format==f,f.extension().to_uppercase()).clicked(){self.format=f;self.export_status=None;}}
             });
-            ui.label(self.tr("Chemin d'un nouveau fichier (dossier privé existant)","Path to a new file (existing private directory)"));
+            ui.label(self.tr("Chemin absolu d'un nouveau fichier (dossier privé existant)","Absolute path to a new file (existing private directory)"));
             if ui.text_edit_singleline(&mut self.export_path).changed(){self.export_status=None;}
-            if self.action(ui,self.tr("Exporter localement","Export locally"),!self.export_path.is_empty()){
+            let absolute=absolute_export_path(&self.export_path);
+            if !absolute{
+                ui.label(self.tr("Indiquez un chemin absolu ; le dossier courant n'est pas utilisé.",
+                    "Enter an absolute path; the current directory is not used."));
+            }
+            if self.action(ui,self.tr("Exporter localement","Export locally"),absolute){
                 self.export_status=Some(match demo_reports::write_new(&result,self.format,Path::new(&self.export_path)){
-                    Ok(())=>self.tr("Rapport synthétique enregistré.","Synthetic report saved.").to_owned(),
+                    Ok(Durability::FileAndDirectory)=>self.tr("Rapport synthétique enregistré et synchronisé.","Synthetic report saved and synchronized.").to_owned(),
+                    Ok(Durability::FileOnly)=>self.tr("Rapport enregistré. Fichier synchronisé ; durabilité du répertoire après coupure non confirmée.",
+                        "Report saved. File synchronized; directory-entry crash durability unconfirmed.").to_owned(),
+                    Err(e @ (demo_reports::Error::PublishedCleanupFailed
+                        | demo_reports::Error::PublishedDirectorySyncFailed(..)
+                        | demo_reports::Error::PublishedCleanupAndSyncFailed(..)))=>format!("{}: {e}",
+                            self.tr("Publication effectuée, mais finalisation incomplète. Le fichier cible peut déjà exister.",
+                                "Published, but finalization incomplete. The destination may already exist.")),
                     Err(e)=>format!("{}: {e}",self.tr("Échec de l'export","Export failed"))
                 });
             }
@@ -252,4 +282,66 @@ impl eframe::App for App{
 fn main()->eframe::Result{
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1180.,850.]).with_min_inner_size([960.,620.]),..Default::default()};
     eframe::run_native("Egressio Evidence Inspector — synthetic demo",options,Box::new(|cc|Ok(Box::new(App::new(cc)))))
+}
+
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn explicit_palette_survives_first_frame_and_system_theme_changes(){
+        for dark in [false,true]{
+            let ctx=egui::Context::default();
+            apply_palette(&ctx,dark);
+            let expected_theme=if dark{egui::Theme::Dark}else{egui::Theme::Light};
+            let expected_fill=if dark{MIDNIGHT}else{Color32::from_rgb(246,245,250)};
+            let opposite=if dark{egui::Theme::Light}else{egui::Theme::Dark};
+            // Simulate the native system theme arriving after app creation,
+            // then changing twice, including to the opposite preference.
+            for system in [opposite,expected_theme,opposite]{
+                let _=ctx.run(egui::RawInput{system_theme:Some(system),..Default::default()},|ctx|{
+                    assert_eq!(ctx.theme(),expected_theme);
+                    assert_eq!(ctx.style().visuals.panel_fill,expected_fill);
+                    assert_eq!(ctx.style().visuals.dark_mode,dark);
+                });
+            }
+            apply_palette(&ctx,!dark);
+            let _=ctx.run(egui::RawInput{system_theme:Some(expected_theme),..Default::default()},|ctx|{
+                assert_eq!(ctx.theme(),opposite);
+                assert_eq!(ctx.style().visuals.dark_mode,!dark);
+                assert_eq!(ctx.style().visuals.panel_fill,if dark{Color32::from_rgb(246,245,250)}else{MIDNIGHT});
+            });
+        }
+    }
+    #[test]
+    fn export_requires_absolute_path(){
+        for path in ["","report.pdf","./report.pdf","../report.pdf"]{
+            assert!(!absolute_export_path(path));
+        }
+        #[cfg(unix)]
+        assert!(absolute_export_path("/tmp/report.pdf"));
+        #[cfg(windows)]{
+            assert!(absolute_export_path(r"C:\Users\demo\report.pdf"));
+            assert!(absolute_export_path(r"\\server\share\report.pdf"));
+            for path in [r"C:report.pdf",r"\report.pdf"]{
+                assert!(!absolute_export_path(path));
+            }
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn invalid_unicode_argument_does_not_hide_valid_flags(){
+        use std::os::unix::ffi::OsStringExt;
+        let args=[OsString::from_vec(vec![0xff]),OsString::from("--dark")];
+        assert!(has_flag(&args,"--dark"));
+        assert!(!has_flag(&args,"--results"));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn invalid_unicode_argument_does_not_hide_valid_flags(){
+        use std::os::windows::ffi::OsStringExt;
+        let args=[OsString::from_wide(&[0xd800]),OsString::from("--dark")];
+        assert!(has_flag(&args,"--dark"));
+        assert!(!has_flag(&args,"--results"));
+    }
 }
