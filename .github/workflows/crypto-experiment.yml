@@ -21,7 +21,7 @@ jobs:
           name: crypto-lock-${{ matrix.os }}
           path: experiments/crypto/Cargo.lock
       - name: Lockfile
-        if: runner.os == 'Linux'
+        if: always() && runner.os == 'Linux'
         run: |
           echo BEGIN_CARGO_LOCK
           cat experiments/crypto/Cargo.lock
