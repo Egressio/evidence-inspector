@@ -260,6 +260,62 @@ impl CandidateTrust {
         Ok(())
     }
 
+    /// Verify a signed enrollment challenge before any private-key operation.
+    /// Tenant and enrollment are independently supplied from the console.
+    /// This draft accepts only the exact tenant/site certificate scope already
+    /// implemented for manifests; the independent console site is required.
+    pub fn verify_challenge(
+        &self, certificate: &[u8], wire: &[u8], expected: &ExpectedEnrollment<'_>,
+        now_ms: u64,
+    ) -> Result<CheckedChallenge, Error> {
+        let cert = self.mode.parse(certificate, jws::ObjectKind::Signer)?;
+        self.root.verify(&cert)?;
+        let value: Value = serde_json::from_slice(cert.payload()).map_err(|_| Error::Schema)?;
+        let c = manifest::object(&value, &["profile","issuer","subject_kid","public_jwk",
+            "purpose","not_before_ms","not_after_ms","scope"])?;
+        if manifest::string(&c["purpose"])? != "recipient-challenge" {
+            return Err(Error::Purpose);
+        }
+        let signer = PublicKey::from_jwk(&c["public_jwk"], self.mode)?;
+        let subject: [u8;32] = manifest::fixed(&c["subject_kid"])?;
+        if subject != signer.kid { return Err(Error::KeyId); }
+        if signer.kid == self.root.kid { return Err(Error::RootAsSigner); }
+        if self.status.revoked.contains(&signer.kid) { return Err(Error::RevokedSigner); }
+        let scope = manifest::object(&c["scope"], &["tenant","site"]).map_err(|_| Error::Scope)?;
+        if manifest::id(&scope["tenant"],false)? != expected.tenant
+            || manifest::id(&scope["site"],true)? != expected.site { return Err(Error::Scope); }
+        let signed = self.mode.parse(wire, jws::ObjectKind::Challenge)?;
+        signer.verify(&signed)?;
+        let mut v: Value = serde_json::from_slice(signed.payload()).map_err(|_| Error::Schema)?;
+        let o = manifest::object(&v, &["profile","issuer","issued_ms","expires_ms","tenant",
+            "recipient_kid","challenge_id","enrollment_id","enc","ciphertext"])?;
+        if manifest::id(&o["issuer"],false)? != manifest::id(&c["issuer"],false)? {
+            return Err(Error::Issuer);
+        }
+        let issued = manifest::decimal(&o["issued_ms"],false)?;
+        let expires = manifest::decimal(&o["expires_ms"],false)?;
+        let start = manifest::decimal(&c["not_before_ms"],false)?;
+        let end = manifest::decimal(&c["not_after_ms"],false)?;
+        if issued < start || issued >= end || expires <= issued
+            || expires - issued > 600_000 || now_ms < issued || now_ms >= expires {
+            return Err(Error::Validity);
+        }
+        let tenant = manifest::id(&o["tenant"],false)?;
+        let enrollment = manifest::id(&o["enrollment_id"],false)?;
+        let challenge = manifest::id(&o["challenge_id"],false)?;
+        let kid: [u8;32] = manifest::fixed(&o["recipient_kid"])?;
+        if tenant != expected.tenant || enrollment != expected.enrollment_id
+            || &kid != expected.recipient_kid { return Err(Error::ExpectedArtifact); }
+        let enc: [u8;32] = manifest::fixed(&o["enc"])?;
+        let ciphertext: [u8;48] = manifest::fixed(&o["ciphertext"])?;
+        let object = v.as_object_mut().ok_or(Error::Schema)?;
+        object.remove("enc");
+        object.remove("ciphertext");
+        let aad = serde_json::to_vec(&v).map_err(|_| Error::Schema)?;
+        canonical_json::validate_object(&aad).map_err(|_| Error::Schema)?;
+        Ok(CheckedChallenge { tenant, enrollment, challenge, kid, enc, ciphertext, aad })
+    }
+
     /// Authenticate a manifest under the supplied candidate trust context.
     /// The only currently supported certificate scope is an exact tenant/site
     /// pair. Service-wide grants and challenge purpose are rejected here.
@@ -314,6 +370,36 @@ impl CandidateTrust {
             status_issued_ms: self.status.issued_ms,
         })
     }
+}
+
+/// Independently supplied pending enrollment reference. The site field is
+/// used only to constrain the candidate exact-site signer certificate.
+pub struct ExpectedEnrollment<'a> {
+    pub tenant: &'a str,
+    pub site: &'a str,
+    pub enrollment_id: &'a str,
+    pub recipient_kid: &'a [u8;32],
+}
+
+/// Authenticated challenge, not an activation or replay-prevention receipt.
+/// Replay and actual expiry are enforced by the server.
+pub struct CheckedChallenge {
+    tenant: String,
+    enrollment: String,
+    challenge: String,
+    kid: [u8;32],
+    enc: [u8;32],
+    ciphertext: [u8;48],
+    aad: Vec<u8>,
+}
+impl CheckedChallenge {
+    pub fn tenant(&self) -> &str { &self.tenant }
+    pub fn enrollment_id(&self) -> &str { &self.enrollment }
+    pub fn challenge_id(&self) -> &str { &self.challenge }
+    pub fn recipient_kid(&self) -> &[u8;32] { &self.kid }
+    pub fn enc(&self) -> &[u8;32] { &self.enc }
+    pub fn ciphertext(&self) -> &[u8;48] { &self.ciphertext }
+    pub fn aad(&self) -> &[u8] { &self.aad }
 }
 
 /// Result bound to the exact root/status snapshot used for verification.
