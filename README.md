@@ -74,3 +74,12 @@ Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. 
 ### EI-3 native desktop (development only)
 
 See [desktop/README.md](desktop/README.md). Native egui uses the shared synthetic reconciliation and report code; real data/key import is disabled. The separate desktop build has its own dependency graph and qualification gates. Unsigned CI artifacts are development builds only.
+
+## End-to-end candidate qualification (fictional data only)
+
+```sh
+cargo +1.85.0 run --manifest-path experiments/crypto/Cargo.toml --locked --features qualification-demo --bin evidence-qualification -- demo-report json /absolute/new/report.json
+cargo +stable run --manifest-path desktop/Cargo.toml --locked --features qualification-demo -- --results
+```
+
+The explicit qualification feature runs a fictional records-v2 reconciliation through signature verification, HPKE opening, direct keyed BLAKE3 matching and the candidate CSV/JSON/PDF reporters. It uses ephemeral demo keys and does not establish production trust or validate the actual pii-v1 normalization tables. It does not import customer files. The existing default development demo remains available. The file workflow is a backend candidate, not an enabled production UI. Real imports remain disabled pending the reviewed minimal scalar adapter and version registry, approved cryptographic profile and trust provisioning, real-input frontend wiring, and platform/integrated qualification. No server integration tests are performed by this demo.
