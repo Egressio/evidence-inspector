@@ -1,0 +1,31 @@
+name: Generate qualification lock
+on:
+  push:
+    branches: ['ci/ei26-lock-generator']
+permissions:
+  contents: read
+jobs:
+  locks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ei/qualification-frontends
+      - run: test "$(git rev-parse HEAD)" = "d2dea07045e3efd38048cee685af50a30ef3d113"
+      - run: rustup toolchain install 1.85.0 --profile minimal
+      - run: rustup toolchain install stable --profile minimal
+      - run: |
+          cargo +1.85.0 metadata --manifest-path experiments/crypto/Cargo.toml --format-version 1 --features qualification-demo > /dev/null
+          cargo +stable metadata --manifest-path desktop/Cargo.toml --format-version 1 --features qualification-demo > /dev/null
+          cargo +1.85.0 metadata --locked --manifest-path experiments/crypto/Cargo.toml --format-version 1 --features qualification-demo > /dev/null
+          cargo +stable metadata --locked --manifest-path desktop/Cargo.toml --format-version 1 --features qualification-demo > /dev/null
+          test -z "$(git diff --name-only | grep -vE '^(desktop|experiments/crypto)/Cargo.lock$' || true)"
+          git add desktop/Cargo.lock experiments/crypto/Cargo.lock
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git diff --cached --quiet; then
+            git commit -m 'Lock qualification frontend dependency graph'
+            git push origin HEAD:refs/heads/ei/qualification-frontends
+          fi
