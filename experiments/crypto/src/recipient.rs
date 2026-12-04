@@ -106,6 +106,16 @@ impl Recipient {
         Ok(plaintext)
     }
 
+    /// Persist only the encrypted key file, without replacing an existing
+    /// path. The destination directory and ancestors must be user-controlled.
+    /// No password or plaintext is written to the filesystem.
+    pub fn save_new(&self, path: &std::path::Path, passphrase: SecretString, work: u8)
+        -> Result<egressio_evidence::demo_reports::Durability, Error>
+    {
+        let encrypted = self.protect(passphrase, work)?;
+        egressio_evidence::demo_reports::write_new_bytes(&encrypted, path).map_err(|_| Error::Encrypt)
+    }
+
     /// Candidate challenge response, only after signature/purpose checks.
     /// No generic plaintext returned; submit manually to the authenticated
     /// console. The server alone can activate an enrollment.
