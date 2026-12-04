@@ -1,0 +1,18 @@
+name: Candidate lock generation
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.85.0 --profile minimal
+      - run: cargo +1.85.0 build
+      - name: Generated lockfile
+        run: |
+          echo 'BEGIN_CARGO_LOCK'
+          cat Cargo.lock
+          echo 'END_CARGO_LOCK'
