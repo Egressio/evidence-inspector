@@ -176,7 +176,7 @@ impl App {
     fn results(&mut self,ui:&mut egui::Ui){
         self.heading(ui,self.tr("Résultats de l'analyse","Analysis results"),self.tr("Calcul réel sur un jeu fictif — aucune conclusion sur une fuite réelle.",
             "Actual computation on a fictional dataset — no conclusion about a real breach."));
-        let Some(result)=self.result.as_ref()else{return};
+        let Some(result)=self.result.take()else{return};
         ui.columns(3,|cols|{
             self.card().show(&mut cols[0],|ui|{ui.label(self.tr("Lignes analysées","Rows scanned"));ui.label(RichText::new(result.rows().to_string()).size(30.).strong());});
             self.card().show(&mut cols[1],|ui|{ui.label(self.tr("Lignes rapprochées","Matched rows"));ui.label(RichText::new(result.matched_rows().to_string()).size(30.).strong());});
@@ -215,7 +215,7 @@ impl App {
             ui.label(self.tr("Chemin d'un nouveau fichier (dossier privé existant)","Path to a new file (existing private directory)"));
             if ui.text_edit_singleline(&mut self.export_path).changed(){self.export_status=None;}
             if self.action(ui,self.tr("Exporter localement","Export locally"),!self.export_path.is_empty()){
-                self.export_status=Some(match demo_reports::write_new(result,self.format,Path::new(&self.export_path)){
+                self.export_status=Some(match demo_reports::write_new(&result,self.format,Path::new(&self.export_path)){
                     Ok(())=>self.tr("Rapport synthétique enregistré.","Synthetic report saved.").to_owned(),
                     Err(e)=>format!("{}: {e}",self.tr("Échec de l'export","Export failed"))
                 });
@@ -223,8 +223,8 @@ impl App {
             if let Some(status)=&self.export_status{ui.label(status);}
         });
         if self.action(ui,self.tr("Nouvelle analyse","New analysis"),true){
-            self.result=None;self.export_path.clear();self.export_status=None;self.page=Page::Reconcile;
-        }
+            self.export_path.clear();self.export_status=None;self.page=Page::Reconcile;
+        }else{self.result=Some(result);}
     }
 }
 impl eframe::App for App{
