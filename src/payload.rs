@@ -206,7 +206,7 @@ pub(crate) struct ValidatedPayload {
     pub(crate) summary: SyntheticSummary,
     pub(crate) identity: manifest::ArtifactIdentity,
     pub(crate) keys: BTreeMap<KeyIdentity,Zeroizing<[u8;32]>>,
-    pub(crate) records: Vec<(String,Record)>,
+    pub(crate) records: Vec<(String,Record,bool)>,
 }
 
 pub(crate) fn validate_for_index(candidates:&[Candidate<'_>]) -> Result<ValidatedPayload,Error> {
@@ -286,20 +286,21 @@ pub(crate) fn validate_for_index(candidates:&[Candidate<'_>]) -> Result<Validate
         unique_records:records.len(),records_with_keys:0,
         records_declared_missing_key:0,locally_recovered_key_records:0,
     };
-    let mut matchable=Vec::new();
+    let mut checked_records=Vec::new();
     for (id,state) in records {
         let r=state.record;
         // A missing reference cannot silently alias a different reference,
         // even if the full identity happens to be known elsewhere.
-        if keys_present.get(&r.reference)==Some(&r.identity) {
+        let matchable=keys_present.get(&r.reference)==Some(&r.identity);
+        if matchable {
             summary.records_with_keys+=1;
             if state.some_occurrence_declares_gap { summary.locally_recovered_key_records+=1; }
-            matchable.push((id,r));
         } else if state.all_occurrences_declare_gap {
             summary.records_declared_missing_key+=1;
         } else { return Err(Error::MissingKey); }
+        checked_records.push((id,r,matchable));
     }
-    Ok(ValidatedPayload{summary,identity:identity.clone(),keys:value_keys,records:matchable})
+    Ok(ValidatedPayload{summary,identity:identity.clone(),keys:value_keys,records:checked_records})
 }
 fn check_ref(refs:&mut BTreeMap<String,KeyIdentity>,reference:&str,identity:&KeyIdentity)->Result<(),Error>{
     if let Some(old)=refs.get(reference) {
