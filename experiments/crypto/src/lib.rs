@@ -50,7 +50,7 @@ mod tests {
         // Own the buffer before decryption: wipe on both success and error.
         let mut pt=Zeroizing::new(ct[..ct.len()-16].to_vec());
         let tag=hpke::aead::AeadTag::<Aead>::from_bytes(&ct[ct.len()-16..]).ok()?;
-        ctx.open_in_place_detached(aad,pt.as_mut_slice(),&tag).ok()?;
+        ctx.open_in_place_detached(pt.as_mut_slice(),aad,&tag).ok()?;
         Some(pt)
     }
 
