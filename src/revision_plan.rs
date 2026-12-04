@@ -27,6 +27,7 @@ pub enum Error {
     ChunkAfterFinal,
     IssueTimeRegression,
     FinalBoundsChanged,
+    ObservationStartRegression,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -108,6 +109,9 @@ pub fn plan_untrusted<'a>(candidates: &[Candidate<'a>]) -> Result<UntrustedPlan<
         if let Some(old) = previous {
             if current.issued_ms() < old.issued_ms() { return Err(Error::IssueTimeRegression); }
             if current.state() < old.state() { return Err(Error::StateRegression); }
+            if current.observation_bounds().0 < old.observation_bounds().0 {
+                return Err(Error::ObservationStartRegression);
+            }
             if old.state() == State::Final {
                 if current.observation_bounds() != old.observation_bounds() {
                     return Err(Error::FinalBoundsChanged);
@@ -121,7 +125,12 @@ pub fn plan_untrusted<'a>(candidates: &[Candidate<'a>]) -> Result<UntrustedPlan<
                 let i = current.descriptors().binary_search_by_key(&seq, |d| d.binding().sequence())
                     .map_err(|_| Error::MissingLatestDescriptor)?;
                 let next = &current.descriptors()[i];
-                if d.availability() != Availability::Available && next.availability() == Availability::Available {
+                // Expiry may be followed by explicit deletion, never the
+                // reverse. Deletion is terminal; neither state can restore
+                // service availability. Local historical copies are unaffected.
+                if matches!((d.availability(), next.availability()),
+                    (Availability::Expired, Availability::Available)
+                    | (Availability::Deleted, Availability::Available | Availability::Expired)) {
                     return Err(Error::AvailabilityRegression);
                 }
             }
@@ -246,6 +255,38 @@ mod tests {
         assert_eq!(plan_untrusted(&[input(&a,&[1]),input(&b,&[])]).err(),Some(Error::FinalBoundsChanged));
         let b=parse(&manifest(6,&[(1,"expired")]));
         assert!(plan_untrusted(&[input(&a,&[1]),input(&b,&[])]).is_ok());
+    }
+
+    #[test]
+    fn observation_start_never_moves_backwards_before_final() {
+        let a = parse(&manifest(3,&[(1,"available")]));
+        let mut v = manifest(4,&[(1,"available")]);
+        v["observation_start_ms"] = json!("5");
+        let b = parse(&v);
+        assert_eq!(
+            plan_untrusted(&[input(&b,&[1]),input(&a,&[1])]).err(),
+            Some(Error::ObservationStartRegression)
+        );
+        let b = parse(&manifest(4,&[(1,"available")]));
+        assert!(plan_untrusted(&[input(&a,&[1]),input(&b,&[1])]).is_ok());
+    }
+
+    #[test]
+    fn availability_transitions_are_monotonic() {
+        for old in ["available","expired","deleted"] {
+            for new in ["available","expired","deleted"] {
+                let a = parse(&manifest(3,&[(1,old)]));
+                let b = parse(&manifest(4,&[(1,new)]));
+                let allowed = matches!((old,new),
+                    ("available",_) | ("expired","expired" | "deleted") | ("deleted","deleted"));
+                let result = plan_untrusted(&[input(&b,&[1]),input(&a,&[1])]);
+                if allowed {
+                    assert!(result.is_ok(), "{old} -> {new}");
+                } else {
+                    assert_eq!(result.err(),Some(Error::AvailabilityRegression),"{old} -> {new}");
+                }
+            }
+        }
     }
 
 }
