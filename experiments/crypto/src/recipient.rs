@@ -383,4 +383,69 @@ mod tests {
             Err(CheckedError::Crypto(Error::Decrypt)));
     }
 
+
+    #[test]
+    fn signed_challenge_answer_is_bound_and_expires() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use egressio_evidence::signature_verification::{CandidateTrust, ExpectedEnrollment};
+        use hpke::{aead::ChaCha20Poly1305, kdf::HkdfSha256, OpModeS};
+        use rand_core::UnwrapErr;
+        use serde_json::{json, Value};
+        fn key() -> SigningKey {
+            let mut seed = Zeroizing::new([0u8;32]);
+            OsRng.try_fill_bytes(seed.as_mut()).unwrap();
+            SigningKey::from_bytes(&seed)
+        }
+        fn jwk(k: &SigningKey) -> Value {
+            json!({"crv":"Ed25519","kty":"OKP","x":URL_SAFE_NO_PAD.encode(k.verifying_key().as_bytes())})
+        }
+        fn kid(k: &SigningKey) -> [u8;32] {
+            Sha256::digest(serde_json::to_vec(&jwk(k)).unwrap()).into()
+        }
+        fn sign(v: &Value, k: &SigningKey, typ: &str) -> String {
+            let h = json!({"alg":"Ed25519","kid":URL_SAFE_NO_PAD.encode(kid(k)),"typ":typ});
+            let input = format!("{}.{}",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&h).unwrap()),URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap()));
+            format!("{}.{}",input,URL_SAFE_NO_PAD.encode(k.sign(input.as_bytes()).to_bytes()))
+        }
+        let root = key();
+        let signer = key();
+        let status = sign(&json!({"profile":"egressio-evidence-v1","root_kid":URL_SAFE_NO_PAD.encode(kid(&root)),
+            "sequence":"1","issued_ms":"50","revoked_signer_kids":[]}),&root,"egressio-evidence-status-v1");
+        let trust = CandidateTrust::from_independent_root(&serde_json::to_vec(&jwk(&root)).unwrap(),&kid(&root),status.as_bytes(),1).unwrap();
+        let recipient = Recipient::generate("tenant-a").unwrap();
+        let recipient_kid = recipient.kid();
+        let expected = ExpectedEnrollment { tenant:"tenant-a", site:"example.invalid", enrollment_id:"pending-a", recipient_kid:&recipient_kid };
+        let mut cert = json!({"profile":"egressio-evidence-v1","issuer":"issuer-a","subject_kid":URL_SAFE_NO_PAD.encode(kid(&signer)),
+            "public_jwk":jwk(&signer),"purpose":"recipient-challenge","not_before_ms":"1","not_after_ms":"1000",
+            "scope":{"tenant":"tenant-a","site":"example.invalid"}});
+        let mut claims = json!({"profile":"egressio-evidence-v1","issuer":"issuer-a","issued_ms":"100","expires_ms":"200",
+            "tenant":"tenant-a","recipient_kid":URL_SAFE_NO_PAD.encode(recipient_kid),"challenge_id":"challenge-a","enrollment_id":"pending-a"});
+        let aad = serde_json::to_vec(&claims).unwrap();
+        let pk = <Kem as KemTrait>::PublicKey::from_bytes(&recipient.public).unwrap();
+        let mut rng = UnwrapErr(OsRng);
+        let (enc, mut ctx) = hpke::setup_sender::<ChaCha20Poly1305,HkdfSha256,Kem,_>(&OpModeS::Base,&pk,b"egressio-evidence-v1/recipient-challenge",&mut rng).unwrap();
+        let answer = [0x73;32];
+        let ct = ctx.seal(&answer,&aad).unwrap();
+        claims["enc"] = json!(URL_SAFE_NO_PAD.encode(enc.to_bytes()));
+        claims["ciphertext"] = json!(URL_SAFE_NO_PAD.encode(ct));
+        let wrapper = |claims:&Value,cert:&Value| serde_json::to_vec(&json!({
+            "certificate":sign(cert,&root,"egressio-evidence-signer-v1"),
+            "challenge":sign(claims,&signer,"egressio-evidence-challenge-v1")
+        })).unwrap();
+        let wire = wrapper(&claims,&cert);
+        let response = recipient.answer_challenge(&trust,&expected,&wire,150).unwrap();
+        let parsed: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["answer"],URL_SAFE_NO_PAD.encode(answer));
+        assert_eq!(parsed["enrollment_id"],"pending-a");
+        assert!(recipient.answer_challenge(&trust,&expected,&wire,200).is_err());
+        let wrong = ExpectedEnrollment { enrollment_id:"pending-b", ..expected };
+        assert!(recipient.answer_challenge(&trust,&wrong,&wire,150).is_err());
+        cert["purpose"] = json!("incident-evidence");
+        assert!(recipient.answer_challenge(&trust,&expected,&wrapper(&claims,&cert),150).is_err());
+        cert["purpose"] = json!("recipient-challenge");
+        // Valid new signature with modified AAD must not decrypt.
+        claims["challenge_id"] = json!("challenge-b");
+        assert!(recipient.answer_challenge(&trust,&expected,&wrapper(&claims,&cert),150).is_err());
+    }
+
 }
