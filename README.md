@@ -27,6 +27,8 @@ Choose `comma` or `semicolon` explicitly. A structurally valid one-column file p
 
 ## Implementation sequence
 
+The next proposed milestone is [EI-0: evidence exchange profile v1](docs/ei0-wire-profile-v1.md), with [synthetic interoperability fixtures](fixtures/README.md). Draft only; producer compatibility and security review are required before implementation. The CSV validator does not consume this format yet.
+
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 
 Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. No server implementation is included.
