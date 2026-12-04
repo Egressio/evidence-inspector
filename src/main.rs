@@ -79,7 +79,28 @@ fn main() -> ExitCode {
     if args.len() == 1 && args[0] == "--help" {
         println!("Development-only CSV validator.");
         println!("{USAGE}");
+        println!("       egressio-evidence demo-report <csv|json|pdf> <new-file>");
         return ExitCode::SUCCESS;
+    }
+    if args.len() == 3 && args[0] == "demo-report" {
+        use egressio_evidence::{demo_reconciliation::run_demo, demo_reports::{Durability, Format, write_new}};
+        let format = match args[1].to_str() {
+            Some("csv") => Format::Csv, Some("json") => Format::Json, Some("pdf") => Format::Pdf,
+            _ => { eprintln!("Invalid report format."); return ExitCode::from(2); }
+        };
+        let result=match run_demo(||false, |_|{}) {
+            Ok(r)=>r,Err(e)=>{eprintln!("{e}");return ExitCode::from(1);}
+        };
+        return match write_new(&result,format,Path::new(&args[2])) {
+            Ok(durability)=>{
+                println!("Synthetic demonstration report written. No real evidence verified.");
+                if durability == Durability::FileOnly {
+                    eprintln!("Warning: file synchronized, directory-entry crash durability not confirmed on this platform.");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e)=>{eprintln!("{e}");ExitCode::from(1)}
+        };
     }
     if args.len() != 3 || args[0] != "inspect-csv" {
         eprintln!("{USAGE}");
