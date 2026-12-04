@@ -144,3 +144,5 @@ mod tests {
 pub mod workflow;
 
 pub mod workflow_reports;
+
+pub mod file_workflow;
