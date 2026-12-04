@@ -26,6 +26,7 @@ pub enum Error {
     NoPresent,
     Crypto(recipient::Error),
     Payload(payload::Error),
+    Matching(egressio_evidence::candidate_matching::Error),
 }
 
 struct CheckedFrame {
@@ -67,6 +68,23 @@ pub fn validate_candidate(
     expected: &ExpectedArtifact<'_>,
     recipient: &Recipient,
 ) -> Result<SyntheticSummary, Error> {
+    with_payloads(inputs,trust,expected,recipient,|p|payload::validate_synthetic(p).map_err(Error::Payload))
+}
+
+/// Construct the candidate keyed index only after every selected frame,
+/// signature, digest, recipient and HPKE tag has passed. No raw plaintext
+/// or key material is returned. Still requires an approved profile adapter.
+pub fn prepare_candidate_index(
+    inputs:&[&[u8]], trust:&CandidateTrust, expected:&ExpectedArtifact<'_>, recipient:&Recipient,
+) -> Result<egressio_evidence::candidate_matching::CandidateIndex,Error>{
+    with_payloads(inputs,trust,expected,recipient,|p|
+        egressio_evidence::candidate_matching::prepare_structural_candidate(p).map_err(Error::Matching))
+}
+
+fn with_payloads<T>(
+    inputs:&[&[u8]], trust:&CandidateTrust, expected:&ExpectedArtifact<'_>, recipient:&Recipient,
+    consume:impl FnOnce(&[payload::Candidate<'_>])->Result<T,Error>,
+)->Result<T,Error>{
     if inputs.is_empty() { return Err(Error::Empty); }
     if inputs.len() > revision_plan::MAX_REVISIONS { return Err(Error::Limit); }
     let bytes = inputs.iter().try_fold(0usize, |n, b| n.checked_add(b.len()))
@@ -121,5 +139,5 @@ pub fn validate_candidate(
             payloads.push(payload::Candidate { manifest: frame.manifest.manifest(), sequence: *seq, plaintext: plain.as_slice() });
         }
     }
-    payload::validate_synthetic(&payloads).map_err(Error::Payload)
+    consume(&payloads)
 }
