@@ -118,11 +118,9 @@ fn parse<'a>(input: &'a [u8], typ: &str, profile: &str, max: usize) -> Result<Un
     let kid: [u8; 32] = decode(kid.as_bytes()).map_err(|_| Error::KeyId)?
         .try_into().map_err(|_| Error::KeyId)?;
     let payload_bytes = decode(payload)?;
-    canonical_json::validate_object(&payload_bytes).map_err(Error::Canonical)?;
-    // Materialize a bounded tree only after canonical validation, to read
-    // the profile. Application-specific field sets are a later layer.
-    let payload_value: Value = serde_json::from_slice(&payload_bytes).map_err(|_| Error::Payload)?;
-    if payload_value.get("profile").and_then(Value::as_str) != Some(profile) {
+    let actual = canonical_json::validate_and_profile(&payload_bytes).map_err(Error::Canonical)?;
+    let expected = serde_json::to_vec(profile).map_err(|_| Error::Payload)?;
+    if actual != Some(expected.as_slice()) {
         return Err(Error::Profile);
     }
     Ok(UntrustedJws {
@@ -195,4 +193,21 @@ mod tests {
         let oversized = vec![b'A'; ObjectKind::Signer.max_bytes() + 1];
         assert!(matches!(parse_untrusted(&oversized, ObjectKind::Signer), Err(Error::Size)));
     }
+    #[test]
+    fn only_top_level_profile_counts_and_tail_is_validated() {
+        let h = header(ObjectKind::Manifest.typ());
+        for body in [
+            r#"{"nested":{"profile":"egressio-evidence-v1"}}"#,
+            r#"{"profile":null}"#,
+            r#"{"profile":["egressio-evidence-v1"]}"#,
+            r#"{"profile":"egressio-evidence-v1","z":null,"z":null}"#,
+            r#"{"profile":"egressio-evidence-v1","z":[null,]}"#,
+        ] {
+            let input = encoded(&h, body);
+            assert!(parse_untrusted(input.as_bytes(), ObjectKind::Manifest).is_err());
+        }
+        let input = encoded(&h, r#"{"nested":{"profile":"different"},"profile":"egressio-evidence-v1","z":[null]}"#);
+        assert!(parse_untrusted(input.as_bytes(), ObjectKind::Manifest).is_ok());
+    }
+
 }
