@@ -27,7 +27,7 @@ Choose `comma` or `semicolon` explicitly. A structurally valid one-column file p
 
 ## Implementation sequence
 
-The next proposed milestone is [EI-0: evidence exchange profile v1](docs/ei0-wire-profile-v1.md), with [synthetic interoperability fixtures](fixtures/README.md). Draft only; producer compatibility and security review are required before cryptographic implementation. The CSV validator does not consume evidence files yet.
+The proposed `egressio-evidence-v1` compatibility profile is owned by the Egressio producer repository. This repository contains the client implementation and [synthetic interoperability fixtures](fixtures/README.md), not normative contracts, architecture decisions or qualification policy. For independent review of the development baseline, the [historical v1 draft at 9e5a01c](https://github.com/Egressio/evidence-inspector/blob/9e5a01c7b4f7b6183e0a0c0841fccaa4c1a4d2fb/docs/ei0-wire-profile-v1.md) remains publicly accessible. It is a non-normative snapshot, not the current producer contract or an approved compatibility revision. The current normative contract is maintained privately, so third parties cannot independently verify every subsequent contract change from this repository alone. The draft profile and backend are not production-approved. The CSV validator does not consume evidence files yet. A released client will identify the approved producer profile revision in its compatibility metadata.
 
 ### Evidence framing (library only)
 
@@ -51,13 +51,13 @@ The provisional planner accepts at most 32 selected revisions of one artifact (a
 
 ### Independent interoperability fixtures
 
-See the [qualification checkpoint](docs/ei0-qualification-checkpoint.md) and [fixture instructions](fixtures/README.md). A synthetic full envelope and RFC 9180 sequence-zero known answer were independently checked with OpenSSL; the Rust unit-test-only pipeline checks structural compatibility and the public API integration test rejects the published fixture signers. No test trust root can be used via the production-format JWS parser; future authenticated trust import must also reject the published fixture key IDs. Crypto selection and secret-memory qualification are not complete. Python is optional fixture tooling, not an application runtime dependency.
+See the [fixture instructions](fixtures/README.md). A synthetic full envelope and RFC 9180 sequence-zero known answer were independently checked with OpenSSL; the Rust unit-test-only pipeline checks structural compatibility and the public API integration test rejects the published fixture signers. No test trust root can be used via the production-format JWS parser; future authenticated trust import must also reject the published fixture key IDs. Crypto selection and secret-memory qualification are not complete. Python is optional fixture tooling, not an application runtime dependency.
 
 ### Candidate signature verification (library only)
 
 `signature_verification::CandidateTrust` requires an independently authenticated root JWK, expected RFC 7638 thumbprint, root-signed baseline status and minimum sequence. It performs strict Ed25519 signature checks, canonical point/weak-key rejection, exact certificate purpose/issuer/tenant/site/validity, known revocation and expected artifact identity, and SHA-256 body digest/length checks. In-memory status advancement rejects rollback, conflicting revisions and removed revocations. The result identifies the exact status snapshot used; claimed issuance time is not an independent timestamp. Fixture roots and signers are rejected in the public path. Only exact tenant/site certificate grants are implemented pending joint schema review. No production root provisioning, persistence, release trust updates, HPKE or customer-data use. Candidate dependencies are pinned `ed25519-dalek` 2.2.0 and `sha2` 0.10.9; full dependency review remains open.
 
-Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
+Shared profile approval, source-export approval and production qualification are managed in the producer repository. No claim of production readiness.
 
 Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. No server implementation is included.
 
