@@ -2,7 +2,7 @@
 
 Open-source, offline forensic tool for verifying encrypted incident evidence produced by Egressio and identifying exposed personal data without uploading customer records.
 
-**Development only — use synthetic data.** The initial increment validates local CSV structure. No evidence verification, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
+**Development only — use synthetic data.** The current increments validate local CSV structure and provide an untrusted binary evidence framing reader. No evidence verification, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
 
 ## Run
 
@@ -27,7 +27,11 @@ Choose `comma` or `semicolon` explicitly. A structurally valid one-column file p
 
 ## Implementation sequence
 
-The next proposed milestone is [EI-0: evidence exchange profile v1](docs/ei0-wire-profile-v1.md), with [synthetic interoperability fixtures](fixtures/README.md). Draft only; producer compatibility and security review are required before implementation. The CSV validator does not consume this format yet.
+The next proposed milestone is [EI-0: evidence exchange profile v1](docs/ei0-wire-profile-v1.md), with [synthetic interoperability fixtures](fixtures/README.md). Draft only; producer compatibility and security review are required before cryptographic implementation. The CSV validator does not consume evidence files yet.
+
+### Evidence framing (library only)
+
+`evidence_frame::read_untrusted` reads the proposed EGRESS01 sequential binary framing. It checks big-endian lengths, ASCII metadata, positive strictly increasing chunk sequences, individual and cumulative byte caps, truncated input and exact EOF. It allocates bounded metadata and one chunk at a time; it does not extract files, decompress, parse JWS/JSON, authenticate signatures or verify descriptor membership/digests. Consumers receive **untrusted** borrowed bytes and must treat callbacks as provisional even after structural success. A zero-chunk frame is structurally permissible; required-chunk and signed-gap semantics belong to later authenticated validation. No evidence CLI or production verifier is exposed. The draft limits are not qualified capacity claims. No new dependency.
 
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 
