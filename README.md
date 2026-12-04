@@ -49,6 +49,10 @@ The provisional planner accepts at most 32 selected revisions of one artifact (a
 
 `payload::validate_synthetic` checks proposed plaintext binding equality, field sets, key reference/epoch identity, record conflicts, observation intervals and canonical truncated IP prefixes across synthetic chunks of one artifact. It distinguishes missing keys declared in candidate coverage from undeclared omissions and local recovery; it does not authenticate coverage or count matches. No real plaintext should enter this development code: JSON and key buffers are not yet qualified for secret-memory handling, version registry and crypto verification remain open. No new dependency.
 
+### Independent interoperability fixtures
+
+See the [qualification checkpoint](docs/ei0-qualification-checkpoint.md) and [fixture instructions](fixtures/README.md). A synthetic full envelope and RFC 9180 sequence-zero known answer were independently checked with OpenSSL; the Rust integration test checks structural compatibility only. Crypto selection and secret-memory qualification are not complete. Python is optional fixture tooling, not an application runtime dependency.
+
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 
 Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. No server implementation is included.
