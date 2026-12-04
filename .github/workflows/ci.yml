@@ -11,10 +11,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        rust: ["1.85.0", stable]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test --locked
-      - run: cargo +stable run --locked -- inspect-csv examples/customers.csv semicolon
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+      - run: cargo +${{ matrix.rust }} test --locked
+      - run: cargo +${{ matrix.rust }} run --locked -- inspect-csv examples/customers.csv semicolon
