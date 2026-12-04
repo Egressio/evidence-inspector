@@ -372,6 +372,71 @@ mod tests {
         let got = validate_candidate(&[&valid],&trust,&expected,&recipient).unwrap();
         assert_eq!(got.unique_records,1);
         assert_eq!(got.records_with_keys,1);
+        // Full candidate path with real keyed BLAKE3 and freshly sealed
+        // synthetic CSV values; no producer service or customer data.
+        {
+            use crate::{workflow,workflow_reports};
+            use egressio_evidence::{candidate_matching::{Normalizer,Profile,InvalidCell},
+                csv_input::Delimiter,demo_reconciliation::{Kind,Mapping},demo_reports::Format};
+            use hpke::{aead::ChaCha20Poly1305,kdf::HkdfSha256,OpModeS};
+            struct TestAdapter;
+            impl Normalizer for TestAdapter{
+                fn supports(&self,p:Profile<'_>)->bool{p.detector=="test-only"&&p.normalization=="test-only"&&p.hash=="test-only"&&p.kind==Kind::Email}
+                fn normalize(&self,_:Profile<'_>,cell:&str,out:&mut[u8;254])->Result<usize,InvalidCell>{
+                    if !cell.starts_with("demo-")||cell.len()>out.len(){return Err(InvalidCell);}
+                    out[..cell.len()].copy_from_slice(cell.as_bytes());Ok(cell.len())
+                }
+            }
+            let mut payload=f["payload"].clone();
+            let key:[u8;32]=URL_SAFE_NO_PAD.decode(payload["keys"][0]["value_key"].as_str().unwrap()).unwrap().try_into().unwrap();
+            payload["records"][0]["fingerprint"]=json!(URL_SAFE_NO_PAD.encode(&blake3::keyed_hash(&key,b"demo-alice").as_bytes()[..16]));
+            let pk=<Kem as KemTrait>::PublicKey::from_bytes(&recipient.public).unwrap();
+            let aad=serde_json::to_vec(&payload["binding"]).unwrap();
+            let mut rng=OsRng.unwrap_err();
+            let (enc,mut sender)=hpke::setup_sender::<ChaCha20Poly1305,HkdfSha256,Kem,_>(&OpModeS::Base,&pk,b"egressio-evidence-v1/chunk",&mut rng).unwrap();
+            let ct=sender.seal(&serde_json::to_vec(&payload).unwrap(),&aad).unwrap();
+            let mut body2=enc.to_bytes().to_vec();body2.extend(ct);
+            let mut claims2=manifest.clone();
+            claims2["chunks"][0]["bytes"]=json!(body2.len().to_string());
+            claims2["chunks"][0]["sha256"]=json!(URL_SAFE_NO_PAD.encode(Sha256::digest(&body2)));
+            let signed2=sign(&claims2,&signer,"egressio-evidence-manifest-v1");
+            let full=frame(&signed2,&body2);
+            let selection=[full.as_slice()];
+            let artifact=workflow::ArtifactInput{frames:&selection,trust:&trust,recipient:&recipient,expected:ExpectedArtifact{
+                tenant:expected.tenant,site:expected.site,incident:expected.incident,chain:expected.chain,artifact:expected.artifact,
+                capture:expected.capture,scope_id:expected.scope_id,recipient_revision:expected.recipient_revision,recipient_kid:expected.recipient_kid}};
+            let run=workflow::reconcile(&[artifact],b"email\ndemo-alice\ndemo-other\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&TestAdapter,||false,|_|{}).unwrap();
+            assert_eq!(run.report().unwrap().matches().len(),1);
+            let csv=workflow_reports::render(&run,Format::Csv).unwrap();
+            let json_bytes=workflow_reports::render(&run,Format::Json).unwrap();
+            let pdf=workflow_reports::render(&run,Format::Pdf).unwrap();
+            assert!(pdf.starts_with(b"%PDF-"));
+            assert!(!String::from_utf8_lossy(&csv).contains("demo-alice"));
+            let report:Value=serde_json::from_slice(&json_bytes).unwrap();
+            assert_eq!(report["matching"]["matched_rows"],1);
+            assert_eq!(report["artifacts"][0]["trust"]["status_sequence"],"1");
+            assert!(!String::from_utf8_lossy(&json_bytes).contains(payload["keys"][0]["value_key"].as_str().unwrap()));
+
+            // Signed service deletion with no selected historical body:
+            // coverage-only, never a successful zero-match CSV result.
+            claims2["chunks"][0]["availability"]=json!("deleted");
+            let signed3=sign(&claims2,&signer,"egressio-evidence-manifest-v1");
+            let mut empty=egressio_evidence::evidence_frame::MAGIC.to_vec();
+            for field in [signed3.as_slice(),cert.as_slice()]{
+                empty.extend_from_slice(&(field.len() as u32).to_be_bytes());empty.extend_from_slice(field);
+            }
+            empty.extend_from_slice(&0u32.to_be_bytes());
+            let selection=[empty.as_slice()];
+            let artifact=workflow::ArtifactInput{frames:&selection,trust:&trust,recipient:&recipient,expected:ExpectedArtifact{
+                tenant:expected.tenant,site:expected.site,incident:expected.incident,chain:expected.chain,artifact:expected.artifact,
+                capture:expected.capture,scope_id:expected.scope_id,recipient_revision:expected.recipient_revision,recipient_kid:expected.recipient_kid}};
+            let run=workflow::reconcile(&[artifact],b"not scanned".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&TestAdapter,||false,|_|{}).unwrap();
+            assert!(run.report().is_none());
+            assert!(matches!(workflow_reports::render(&run,Format::Csv),Err(workflow_reports::Error::NoMatchableEvidence)));
+            let summary:Value=serde_json::from_slice(&workflow_reports::render(&run,Format::Json).unwrap()).unwrap();
+            assert_eq!(summary["status"],"no_matchable_evidence");
+            assert!(summary["matching"].is_null());
+        }
         let wrong = Recipient::generate("test-tenant").unwrap();
         assert_eq!(validate_candidate(&[&valid],&trust,&expected,&wrong),Err(CheckedError::Recipient));
         let mut bad = valid.clone();
