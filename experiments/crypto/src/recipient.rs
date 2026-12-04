@@ -125,13 +125,15 @@ impl Recipient {
         wrapper: &[u8], now_ms: u64,
     ) -> Result<Zeroizing<String>, Error> {
         if wrapper.len() > 32 * 1024 { return Err(Error::Limit); }
-        egressio_evidence::canonical_json::validate_object(wrapper).map_err(|_| Error::Payload)?;
-        let value: serde_json::Value = serde_json::from_slice(wrapper).map_err(|_| Error::Payload)?;
-        let object = value.as_object().ok_or(Error::Payload)?;
-        if object.len() != 2 { return Err(Error::Payload); }
-        let challenge = object.get("challenge").and_then(serde_json::Value::as_str).ok_or(Error::Payload)?;
-        let certificate = object.get("certificate").and_then(serde_json::Value::as_str).ok_or(Error::Payload)?;
-        if certificate.len() > 16 * 1024 { return Err(Error::Limit); }
+        // Exact JCS wrapper with two unescaped ASCII compact JWS strings.
+        // The general JSON string cap is 4 KiB, not the wrapper's 32 KiB.
+        let text=std::str::from_utf8(wrapper).map_err(|_| Error::Payload)?;
+        let text=text.strip_prefix(r#"{"certificate":""#).ok_or(Error::Payload)?;
+        let (certificate,challenge)=text.split_once(r#"","challenge":""#).ok_or(Error::Payload)?;
+        let challenge=challenge.strip_suffix(r#""}"#).ok_or(Error::Payload)?;
+        let jws=|s:&str|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'));
+        if !jws(certificate)||!jws(challenge){return Err(Error::Payload);}
+        if certificate.len()>16*1024{return Err(Error::Limit);}
         let checked = trust.verify_challenge(certificate.as_bytes(),challenge.as_bytes(),expected,now_ms)
             .map_err(|_| Error::Payload)?;
         if checked.tenant() != self.tenant || checked.recipient_kid() != &self.kid() {
