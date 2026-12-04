@@ -596,7 +596,12 @@ mod tests {
                 }
                 if self.body_left != 0 {
                     let n = out.len().min(self.body_left as usize);
-                    out[..n].fill(0xa5);
+                    // Bulk copy keeps the real-size boundary test fast even
+                    // with Rust 1.85's unoptimized debug slice fill.
+                    static BLOCK: [u8; 64 * 1024] = [0xa5; 64 * 1024];
+                    for part in out[..n].chunks_mut(BLOCK.len()) {
+                        part.copy_from_slice(&BLOCK[..part.len()]);
+                    }
                     self.body_left -= n as u32;
                     self.encoded_read += n as u64;
                     return Ok(n);
