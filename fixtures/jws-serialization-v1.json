@@ -9,13 +9,13 @@
   "protected": {
     "alg": "Ed25519",
     "kid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
-    "typ": "egressio-evidence-manifest-v1"
+    "typ": "egressio-test-jws-serialization-v1"
   },
   "payload": {
-    "profile": "egressio-evidence-v1",
+    "profile": "egressio-test-serialization-v1",
     "example": "serialization-only"
   },
-  "canonical_protected": "{\"alg\":\"Ed25519\",\"kid\":\"1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y\",\"typ\":\"egressio-evidence-manifest-v1\"}",
-  "canonical_payload": "{\"example\":\"serialization-only\",\"profile\":\"egressio-evidence-v1\"}",
-  "jws": "eyJhbGciOiJFZDI1NTE5Iiwia2lkIjoiMUlHMnRNSDdKMndiSlpuT2Y4TEp6UWl0S2Y3TE12b0FFbHN1RE1WTTU0WSIsInR5cCI6ImVncmVzc2lvLWV2aWRlbmNlLW1hbmlmZXN0LXYxIn0.eyJleGFtcGxlIjoic2VyaWFsaXphdGlvbi1vbmx5IiwicHJvZmlsZSI6ImVncmVzc2lvLWV2aWRlbmNlLXYxIn0.JWF0VJKWVzt-4vyPrlETCJ6KOPe70LDEN0B8pC8WctXF_uIyHO4ubhQUrMog392fEtQn2bZ7r9zVfCHfc-zEBw"
+  "canonical_protected": "{\"alg\":\"Ed25519\",\"kid\":\"1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y\",\"typ\":\"egressio-test-jws-serialization-v1\"}",
+  "canonical_payload": "{\"example\":\"serialization-only\",\"profile\":\"egressio-test-serialization-v1\"}",
+  "jws": "eyJhbGciOiJFZDI1NTE5Iiwia2lkIjoiMUlHMnRNSDdKMndiSlpuT2Y4TEp6UWl0S2Y3TE12b0FFbHN1RE1WTTU0WSIsInR5cCI6ImVncmVzc2lvLXRlc3QtandzLXNlcmlhbGl6YXRpb24tdjEifQ.eyJleGFtcGxlIjoic2VyaWFsaXphdGlvbi1vbmx5IiwicHJvZmlsZSI6ImVncmVzc2lvLXRlc3Qtc2VyaWFsaXphdGlvbi12MSJ9.TSpZ2vjJTzGiTp-EbKQhNRP5MymE4Q6tjkdmH0Wvd06n8dsg0Ve26CStk4bD2rcazeDZHXLZnYwe0CMbvg9tCg"
 }
