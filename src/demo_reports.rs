@@ -21,6 +21,8 @@ pub enum Error {
     Limit, Encode, InvalidTarget, Exists,
     Io(io::ErrorKind,Option<i32>),
     CleanupFailed, PublishedCleanupFailed,
+    PublishedDirectorySyncFailed(io::ErrorKind,Option<i32>),
+    PublishedCleanupAndSyncFailed(io::ErrorKind,Option<i32>),
 }
 impl fmt::Display for Error {
     fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"Synthetic report: {self:?}")}
@@ -120,12 +122,20 @@ pub fn render(result:&DemoResult,format:Format)->Result<Vec<u8>,Error>{
 
 static NEXT:AtomicU64=AtomicU64::new(0);
 
+/// What was synchronized for a successfully published report. FileOnly is
+/// intentionally not a promise of directory-entry crash durability.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum Durability { FileAndDirectory, FileOnly }
+
 /// Publish one explicitly requested report, without replacing an existing
-/// target. Same-directory create_new + sync + hard-link publication; never
-/// fall back to overwriting or non-atomic copying. Only synthetic output.
+/// target. Same-directory create_new + file sync + hard-link publication;
+/// sync the parent directory after publication and cleanup on Unix. A sync
+/// failure after publication is reported separately; the target may exist.
+/// On other platforms only file sync is promised. Never fall back to
+/// overwriting or non-atomic copying. Only synthetic output.
 /// The chosen parent and ancestors must be controlled by the local user;
 /// Windows ACL/privacy and hostile-filesystem behavior remain unqualified.
-pub fn write_new(result:&DemoResult,format:Format,target:&Path)->Result<(),Error>{
+pub fn write_new(result:&DemoResult,format:Format,target:&Path)->Result<Durability,Error>{
     if target.extension().and_then(|s|s.to_str())!=Some(format.extension()){
         return Err(Error::InvalidTarget);
     }
@@ -136,6 +146,10 @@ pub fn write_new(result:&DemoResult,format:Format,target:&Path)->Result<(),Error
         Err(e) if e.kind()==io::ErrorKind::NotFound=>(),
         Err(e)=>return Err(io_error(e)),
     }
+    // Acquire the directory handle before creating the temporary file.
+    // The chosen destination and its ancestors must remain user-controlled.
+    #[cfg(unix)]
+    let directory=fs::File::open(parent).map_err(io_error)?;
     let bytes=render(result,format)?;
     let (temp,mut file)=loop{
         let n=NEXT.fetch_add(1,Ordering::Relaxed);
@@ -152,11 +166,29 @@ pub fn write_new(result:&DemoResult,format:Format,target:&Path)->Result<(),Error
     drop(file);
     let publication=written.and_then(|()|fs::hard_link(&temp,target));
     let cleaned=fs::remove_file(&temp);
-    match (publication,cleaned){
-        (Ok(()),Ok(()))=>Ok(()),
-        (Ok(()),Err(_))=>Err(Error::PublishedCleanupFailed),
-        (Err(_),Err(_))=>Err(Error::CleanupFailed),
-        (Err(e),Ok(()))=>Err(io_error(e)),
+    finish_publication(publication,cleaned,||{
+        #[cfg(unix)]
+        { directory.sync_all().map(|()|Durability::FileAndDirectory) }
+        #[cfg(not(unix))]
+        { Ok(Durability::FileOnly) }
+    })
+}
+
+// If the link succeeded, always attempt directory sync, including when
+// unlinking the temporary name failed. Never delete the published target
+// to hide a post-publication error.
+fn finish_publication(
+    publication:io::Result<()>,cleaned:io::Result<()>,
+    sync_directory:impl FnOnce()->io::Result<Durability>
+)->Result<Durability,Error>{
+    match publication {
+        Err(e)=>if cleaned.is_err(){Err(Error::CleanupFailed)}else{Err(io_error(e))},
+        Ok(())=>match (cleaned,sync_directory()){
+            (Ok(()),Ok(durability))=>Ok(durability),
+            (Err(_),Ok(_))=>Err(Error::PublishedCleanupFailed),
+            (Ok(()),Err(e))=>Err(Error::PublishedDirectorySyncFailed(e.kind(),e.raw_os_error())),
+            (Err(_),Err(e))=>Err(Error::PublishedCleanupAndSyncFailed(e.kind(),e.raw_os_error())),
+        }
     }
 }
 
@@ -201,7 +233,11 @@ mod tests{
         let _cleanup=Cleanup(dir.clone());
         let target=dir.join("report.json");
         let r=run_demo(||false,|_|{}).unwrap();
-        write_new(&r,Format::Json,&target).unwrap();
+        let durability=write_new(&r,Format::Json,&target).unwrap();
+        #[cfg(unix)]
+        assert_eq!(durability,Durability::FileAndDirectory);
+        #[cfg(not(unix))]
+        assert_eq!(durability,Durability::FileOnly);
         let original=fs::read(&target).unwrap();
         assert_eq!(write_new(&r,Format::Json,&target),Err(Error::Exists));
         assert_eq!(fs::read(&target).unwrap(),original);
@@ -211,4 +247,17 @@ mod tests{
             assert_eq!(fs::metadata(target).unwrap().permissions().mode()&0o077,0);
         }
     }
+    #[test]
+    fn post_publication_sync_failure_is_not_reported_as_success(){
+        let fail=||Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(finish_publication(Ok(()),Ok(()),fail),
+            Err(Error::PublishedDirectorySyncFailed(io::ErrorKind::PermissionDenied,None)));
+        assert_eq!(finish_publication(Ok(()),Err(io::Error::from(io::ErrorKind::Other)),fail),
+            Err(Error::PublishedCleanupAndSyncFailed(io::ErrorKind::PermissionDenied,None)));
+        assert_eq!(finish_publication(Ok(()),Err(io::Error::from(io::ErrorKind::Other)),||Ok(Durability::FileAndDirectory)),
+            Err(Error::PublishedCleanupFailed));
+        assert_eq!(finish_publication(Err(io::Error::from(io::ErrorKind::AlreadyExists)),Ok(()),
+            ||panic!("must not sync as published")),Err(Error::Exists));
+    }
+
 }
