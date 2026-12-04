@@ -68,6 +68,6 @@ independent fixtures, and measure platform support before a decision.
    on the basis of fixture/structural parser tests.
 
 The fixture uses the proposed production syntax to exercise interoperability
-but has a **public test root** and unsupported detector versions. The earlier
+but has a **public test root** and unsupported detector versions. The production-format JWS decoder explicitly rejects the published fixture root and signer thumbprints (including the earlier serialization key); the full structural pipeline uses an internal unit-test-only decoder, with no release bypass. A public API regression test checks rejection of both fixture JWS objects. Future production trust import must independently enforce the same denylist against computed RFC 7638 thumbprints and use only authenticated release roots; this guard does not itself implement trust verification. The earlier
 serialization-only JWS fixture retains its reserved test typ. Neither
 fixture is real evidence or installable production trust material.

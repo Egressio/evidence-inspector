@@ -51,7 +51,7 @@ The provisional planner accepts at most 32 selected revisions of one artifact (a
 
 ### Independent interoperability fixtures
 
-See the [qualification checkpoint](docs/ei0-qualification-checkpoint.md) and [fixture instructions](fixtures/README.md). A synthetic full envelope and RFC 9180 sequence-zero known answer were independently checked with OpenSSL; the Rust integration test checks structural compatibility only. Crypto selection and secret-memory qualification are not complete. Python is optional fixture tooling, not an application runtime dependency.
+See the [qualification checkpoint](docs/ei0-qualification-checkpoint.md) and [fixture instructions](fixtures/README.md). A synthetic full envelope and RFC 9180 sequence-zero known answer were independently checked with OpenSSL; the Rust unit-test-only pipeline checks structural compatibility and the public API integration test rejects the published fixture signers. No test trust root can be used via the production-format JWS parser; future authenticated trust import must also reject the published fixture key IDs. Crypto selection and secret-memory qualification are not complete. Python is optional fixture tooling, not an application runtime dependency.
 
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 

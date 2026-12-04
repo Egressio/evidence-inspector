@@ -43,7 +43,13 @@ impl std::error::Error for Error {}
 /// The separate enrollment wrapper (with longer JWS strings) will need its
 /// own bounded decoder. An error never contains the input string or key name.
 pub fn validate_object(input: &[u8]) -> Result<(), Error> {
-    let mut p = Parser { input, pos: 0, nodes: 0 };
+    validate_and_profile(input).map(drop)
+}
+
+/// Validate the entire object and return the exact JSON value bytes of its
+/// top-level profile member, if present. No JSON value tree is constructed.
+pub(crate) fn validate_and_profile(input: &[u8]) -> Result<Option<&[u8]>, Error> {
+    let mut p = Parser { input, pos: 0, nodes: 0, profile_range: None };
     if input.len() > MAX_JSON_BYTES {
         return Err(p.err(Kind::Size));
     }
@@ -54,13 +60,14 @@ pub fn validate_object(input: &[u8]) -> Result<(), Error> {
     if p.pos != input.len() {
         return Err(p.err(Kind::Trailing));
     }
-    Ok(())
+    Ok(p.profile_range.map(|(start, end)| &input[start..end]))
 }
 
 struct Parser<'a> {
     input: &'a [u8],
     pos: usize,
     nodes: usize,
+    profile_range: Option<(usize, usize)>,
 }
 impl Parser<'_> {
     fn err(&self, kind: Kind) -> Error {
@@ -160,9 +167,12 @@ impl Parser<'_> {
             if previous.as_ref().is_some_and(|p| p.encode_utf16().cmp(key.encode_utf16()).is_ge()) {
                 return Err(self.err(Kind::KeyOrderOrDuplicate));
             }
+            let is_profile = depth == 1 && key == "profile";
             previous = Some(key);
             self.take(b':')?;
+            let start = self.pos;
             self.value(depth + 1)?;
+            if is_profile { self.profile_range = Some((start, self.pos)); }
             match self.peek() {
                 Some(b',') => self.take(b',')?,
                 Some(b'}') => return self.take(b'}'),
@@ -240,4 +250,23 @@ mod tests {
         let huge = vec![b' '; MAX_JSON_BYTES + 1];
         assert_eq!(validate_object(&huge).unwrap_err().kind, Kind::Size);
     }
+}
+
+// Test builder independent of serde_json's preserve_order feature.
+// Recursively insert object names in UTF-16 order before serialization.
+#[cfg(test)]
+pub(crate) fn test_encode(value: &serde_json::Value) -> Vec<u8> {
+    use serde_json::Value;
+    fn sorted(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let mut entries: Vec<_> = map.iter().collect();
+                entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+                Value::Object(entries.into_iter().map(|(k, v)| (k.clone(), sorted(v))).collect())
+            }
+            Value::Array(values) => Value::Array(values.iter().map(sorted).collect()),
+            _ => value.clone(),
+        }
+    }
+    serde_json::to_vec(&sorted(value)).unwrap()
 }

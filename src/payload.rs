@@ -4,7 +4,7 @@
 //! plaintext must not be passed before secret-memory handling is qualified.
 use crate::{canonical_json, manifest::{self, Binding, UntrustedManifest}};
 use serde_json::Value;
-use std::{collections::BTreeMap, fmt, net::IpAddr};
+use std::{collections::{BTreeMap, BTreeSet}, fmt, net::IpAddr};
 
 const MAX_KEYS: usize = 2048;
 const MAX_RECORDS: usize = 100_000;
@@ -19,6 +19,8 @@ pub enum Error {
     IdentityConflict,
     SecretConflict,
     RecordConflict,
+    ChunkConflict,
+    UnreferencedKey,
     MissingKey,
     AddressPrefix,
 }
@@ -157,10 +159,23 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
     let mut keys_present:BTreeMap<String,KeyIdentity>=BTreeMap::new();
     let mut records:BTreeMap<String,RecordState>=BTreeMap::new();
     let mut total=0usize;
+    let mut seen_chunks: BTreeMap<u64, (&manifest::Descriptor, &[u8])> = BTreeMap::new();
+    let mut referenced = BTreeSet::new();
     for c in candidates {
         if c.manifest.identity()!=identity { return Err(Error::Binding); }
         let descriptor=c.manifest.descriptors().binary_search_by_key(&c.sequence,|d|d.binding().sequence())
             .ok().map(|i|&c.manifest.descriptors()[i]).ok_or(Error::Binding)?;
+        // Compare both the immutable outer descriptor and exact canonical
+        // plaintext of every repeated sequence; never merge different bodies.
+        if let Some((old_descriptor, old_plaintext)) = seen_chunks.get(&c.sequence) {
+            if !old_descriptor.same_immutable(descriptor) || *old_plaintext != c.plaintext {
+                return Err(Error::ChunkConflict);
+            }
+        } else {
+            seen_chunks.insert(c.sequence, (descriptor, c.plaintext));
+        }
+        // Re-evaluate the coverage claim for each selected occurrence, even
+        // when the body is identical, to preserve missing-key semantics.
         canonical_json::validate_object(c.plaintext).map_err(|_|Error::Canonical)?;
         let value:Value=serde_json::from_slice(c.plaintext).map_err(|_|Error::Canonical)?;
         let o=manifest::object(&value,&["binding","keys","records"])?;
@@ -188,6 +203,7 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
         for v in rows {
             let (id,r)=Record::parse(v,&binding)?;
             check_ref(&mut refs,&r.reference,&r.identity)?;
+            referenced.insert(r.reference.clone());
             let gap=c.manifest.declares_missing_key(&r.reference,r.observed_ms,&r.kind,&r.outcome);
             if let Some(old)=records.get_mut(&id) {
                 if old.record!=r { return Err(Error::RecordConflict); }
@@ -199,6 +215,11 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
                 });
             }
         }
+    }
+    // The full selected artifact may supply a key in another chunk for
+    // recovery. Reject keys with no referenced record in the selected union.
+    if keys_present.keys().any(|key| !referenced.contains(key)) {
+        return Err(Error::UnreferencedKey);
     }
     let mut summary=SyntheticSummary {
         unique_records:records.len(),records_with_keys:0,
@@ -249,7 +270,7 @@ mod tests {
             "recipient_revision":"1","recipient_kid":URL_SAFE_NO_PAD.encode([1;32]),"revision":"1",
             "scope_id":"s1","scope_label":"redacted","observation_start_ms":"10","observation_end_ms":"20",
             "state":"final","coverage":coverage,"chunks":chunks});
-        manifest::parse_untrusted(&serde_json::to_vec(&v).unwrap()).unwrap()
+        manifest::parse_untrusted(&crate::canonical_json::test_encode(&v)).unwrap()
     }
     fn key()->Value {json!({"key_ref":"k1","authority":"a1","generation":"g1","epoch":"7","secret":URL_SAFE_NO_PAD.encode([3;32])})}
     fn record()->Value {json!({"id":"r1","key_ref":"k1","authority":"a1","generation":"g1","epoch":"7",
@@ -257,7 +278,7 @@ mod tests {
         "fingerprint":URL_SAFE_NO_PAD.encode([4;16]),"observed_ms":"15","outcome":"forwarded",
         "endpoint_template":null,"context_label":"random-label","ip_prefix":"192.0.2.0/24"})}
     fn payload(seq:u64,keys:Value,records:Value)->Vec<u8>{
-        serde_json::to_vec(&json!({"binding":binding(seq),"keys":keys,"records":records})).unwrap()
+        crate::canonical_json::test_encode(&json!({"binding":binding(seq),"keys":keys,"records":records}))
     }
     fn candidate<'a>(m:&'a UntrustedManifest,seq:u64,p:&'a [u8])->Candidate<'a>{
         Candidate{manifest:m,sequence:seq,plaintext:p}
@@ -304,4 +325,25 @@ mod tests {
             assert_eq!(prefix(&json!(p)),Err(Error::AddressPrefix));
         }
     }
+    #[test]
+    fn same_sequence_cannot_have_different_plaintext() {
+        let m=manifest(false);
+        let a=payload(1,json!([key()]),json!([record()]));
+        let mut r=record(); r["id"]=json!("r2");
+        let b=payload(1,json!([key()]),json!([record(),r]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&a),candidate(&m,1,&b)]),Err(Error::ChunkConflict));
+        let s=validate_synthetic(&[candidate(&m,1,&a),candidate(&m,1,&a)]).unwrap();
+        assert_eq!(s.unique_records,1);
+    }
+    #[test]
+    fn unused_keys_are_rejected_but_cross_chunk_recovery_is_allowed() {
+        let m=manifest(true);
+        let a=payload(1,json!([key()]),json!([]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&a)]),Err(Error::UnreferencedKey));
+        let b=payload(2,json!([]),json!([record()]));
+        let s=validate_synthetic(&[candidate(&m,1,&a),candidate(&m,2,&b)]).unwrap();
+        assert_eq!(s.records_with_keys,1);
+        assert_eq!(s.locally_recovered_key_records,1);
+    }
+
 }

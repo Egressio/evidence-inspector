@@ -16,7 +16,26 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 HERE = Path(__file__).resolve().parent
-lib = C.CDLL(ctypes.util.find_library("crypto"))
+def load_hpke_library():
+    name = ctypes.util.find_library("crypto")
+    if not name:
+        raise SystemExit("OpenSSL 3.5+ with the HPKE C API is required; libcrypto was not found.")
+    try:
+        library = C.CDLL(name)
+        version = library.OpenSSL_version_num
+        version.restype = C.c_ulong
+        version.argtypes = []
+        actual = library.OpenSSL_version
+        actual.restype = C.c_char_p
+        actual.argtypes = [C.c_int]
+        label = actual(0).decode("ascii", errors="replace")
+        if not label.startswith("OpenSSL ") or version() < 0x30500000:
+            raise SystemExit(f"OpenSSL 3.5+ with the HPKE C API is required; found {label}.")
+        return library
+    except (OSError, AttributeError) as error:
+        raise SystemExit("OpenSSL 3.5+ with the HPKE C API is required; could not load a compatible libcrypto.") from None
+
+lib = load_hpke_library()
 P, Z = C.c_void_p, C.c_size_t
 ZP = C.POINTER(Z)
 
@@ -26,7 +45,10 @@ class Suite(C.Structure):
 SUITE = Suite(0x20, 1, 3)
 
 def api(name, restype, *args):
-    f = getattr(lib, name)
+    try:
+        f = getattr(lib, name)
+    except AttributeError:
+        raise SystemExit(f"OpenSSL 3.5+ with the HPKE C API is required; missing symbol {name}.") from None
     f.restype, f.argtypes = restype, args
     return f
 
