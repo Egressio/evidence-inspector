@@ -5,3 +5,4 @@ pub mod canonical_json;
 pub mod jws;
 pub mod manifest;
 pub mod revision_plan;
+pub mod payload;

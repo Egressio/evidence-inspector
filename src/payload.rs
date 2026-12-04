@@ -1,0 +1,307 @@
+//! Structural payload validation for synthetic EI-0 fixtures only.
+//! No HPKE, no authentication, no normalization or hashing. This module
+//! deliberately does not expose a production decrypt/match API. Real
+//! plaintext must not be passed before secret-memory handling is qualified.
+use crate::{canonical_json, manifest::{self, Binding, UntrustedManifest}};
+use serde_json::Value;
+use std::{collections::BTreeMap, fmt, net::IpAddr};
+
+const MAX_KEYS: usize = 2048;
+const MAX_RECORDS: usize = 100_000;
+const MAX_TOTAL_RECORDS: usize = 1_000_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    Canonical,
+    Schema,
+    Binding,
+    Limit,
+    IdentityConflict,
+    SecretConflict,
+    RecordConflict,
+    MissingKey,
+    AddressPrefix,
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Synthetic payload validation: {self:?}")
+    }
+}
+impl std::error::Error for Error {}
+impl From<manifest::Error> for Error {
+    fn from(_: manifest::Error) -> Self { Error::Schema }
+}
+
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+struct KeyIdentity {
+    authority: String,
+    generation: String,
+    epoch: u32,
+}
+impl KeyIdentity {
+    fn parse(o: &manifest::Obj) -> Result<Self, Error> {
+        Ok(Self {
+            authority: manifest::id(&o["authority"],false)?,
+            generation: manifest::id(&o["generation"],false)?,
+            epoch: u32::try_from(manifest::decimal(&o["epoch"],false)?).map_err(|_|Error::Schema)?,
+        })
+    }
+}
+struct Key {
+    reference: String,
+    identity: KeyIdentity,
+    secret: [u8;32],
+}
+impl Key {
+    fn parse(v: &Value) -> Result<Self, Error> {
+        let o=manifest::object(v,&["key_ref","authority","generation","epoch","secret"])?;
+        Ok(Self {
+            reference:manifest::id(&o["key_ref"],false)?,
+            identity:KeyIdentity::parse(o)?,
+            secret:manifest::fixed(&o["secret"])?,
+        })
+    }
+}
+fn optional_id(v:&Value) -> Result<Option<String>,Error> {
+    if v.is_null() { Ok(None) } else { Ok(Some(manifest::id(v,false)?)) }
+}
+fn optional_text(v:&Value) -> Result<Option<String>,Error> {
+    if v.is_null() { Ok(None) } else { Ok(Some(manifest::string(v)?.to_owned())) }
+}
+fn prefix(v:&Value) -> Result<Option<String>,Error> {
+    if v.is_null() { return Ok(None); }
+    let raw=manifest::string(v)?;
+    let (address, bits)=raw.split_once('/').ok_or(Error::AddressPrefix)?;
+    let ip:IpAddr=address.parse().map_err(|_|Error::AddressPrefix)?;
+    if ip.to_string()!=address { return Err(Error::AddressPrefix); }
+    match ip {
+        IpAddr::V4(a) if bits=="24" && u32::from(a)&0xff==0 => (),
+        IpAddr::V6(a) if bits=="64" && u128::from(a)&u128::from(u64::MAX)==0 => (),
+        _=>return Err(Error::AddressPrefix),
+    }
+    Ok(Some(raw.to_owned()))
+}
+#[derive(Clone, Eq, PartialEq)]
+struct Record {
+    reference:String,
+    identity:KeyIdentity,
+    kind:String,
+    detector:String,
+    normalization:String,
+    hash:String,
+    fingerprint:[u8;16],
+    observed_ms:u64,
+    outcome:String,
+    endpoint:Option<String>,
+    context:Option<String>,
+    prefix:Option<String>,
+}
+impl Record {
+    fn parse(v:&Value,binding:&Binding) -> Result<(String,Self),Error> {
+        let o=manifest::object(v,&[
+            "id","key_ref","authority","generation","epoch","kind","detector_version",
+            "normalization_version","hash_version","fingerprint","observed_ms","outcome",
+            "endpoint_template","context_label","ip_prefix",
+        ])?;
+        let observed_ms=manifest::decimal(&o["observed_ms"],false)?;
+        let (start,end)=binding.interval();
+        if observed_ms<start || observed_ms>=end { return Err(Error::Binding); }
+        Ok((manifest::id(&o["id"],false)?,Self{
+            reference:manifest::id(&o["key_ref"],false)?,
+            identity:KeyIdentity::parse(o)?,
+            kind:manifest::one_of(&o["kind"],&["email","phone","iban","card"])?,
+            // Registry validation and normalisation parity are separate gates.
+            detector:manifest::id(&o["detector_version"],false)?,
+            normalization:manifest::id(&o["normalization_version"],false)?,
+            hash:manifest::id(&o["hash_version"],false)?,
+            fingerprint:manifest::fixed(&o["fingerprint"])?,
+            observed_ms,
+            outcome:manifest::one_of(&o["outcome"],&["observed_only","forwarded","uncertain"])?,
+            endpoint:optional_text(&o["endpoint_template"])?,
+            context:optional_id(&o["context_label"])?,
+            prefix:prefix(&o["ip_prefix"])?,
+        }))
+    }
+}
+
+/// A selected synthetic payload and its proposed outer descriptor. The
+/// associated manifest and descriptor MUST later be authenticated; this
+/// test foundation uses only untrusted structures, not real customer data.
+pub struct Candidate<'a> {
+    pub manifest:&'a UntrustedManifest,
+    pub sequence:u64,
+    pub plaintext:&'a [u8],
+}
+#[derive(Debug,Eq,PartialEq)]
+pub struct SyntheticSummary {
+    pub unique_records:usize,
+    pub records_with_keys:usize,
+    pub records_declared_missing_key:usize,
+    pub locally_recovered_key_records:usize,
+}
+struct RecordState {
+    record:Record,
+    all_occurrences_declare_gap:bool,
+    some_occurrence_declares_gap:bool,
+}
+
+/// Check synthetic plaintext chunks belonging to ONE immutable recipient
+/// artifact. Never count records as matches; unknown profiles remain
+/// unqualified. On real evidence the caller would first verify all JWS,
+/// descriptors and AEAD, and use a memory-safe secret handling design.
+pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummary,Error> {
+    if candidates.is_empty() || candidates.len()>2048 { return Err(Error::Limit); }
+    let identity=candidates[0].manifest.identity();
+    let mut refs:BTreeMap<String,KeyIdentity>=BTreeMap::new();
+    let mut secrets:BTreeMap<KeyIdentity,[u8;32]>=BTreeMap::new();
+    let mut keys_present:BTreeMap<String,KeyIdentity>=BTreeMap::new();
+    let mut records:BTreeMap<String,RecordState>=BTreeMap::new();
+    let mut total=0usize;
+    for c in candidates {
+        if c.manifest.identity()!=identity { return Err(Error::Binding); }
+        let descriptor=c.manifest.descriptors().binary_search_by_key(&c.sequence,|d|d.binding().sequence())
+            .ok().map(|i|&c.manifest.descriptors()[i]).ok_or(Error::Binding)?;
+        canonical_json::validate_object(c.plaintext).map_err(|_|Error::Canonical)?;
+        let value:Value=serde_json::from_slice(c.plaintext).map_err(|_|Error::Canonical)?;
+        let o=manifest::object(&value,&["binding","keys","records"])?;
+        let binding=Binding::parse(&o["binding"])?;
+        if &binding!=descriptor.binding() { return Err(Error::Binding); }
+        let keys=o["keys"].as_array().ok_or(Error::Schema)?;
+        let rows=o["records"].as_array().ok_or(Error::Schema)?;
+        if keys.len()>MAX_KEYS || rows.len()>MAX_RECORDS { return Err(Error::Limit); }
+        total=total.checked_add(rows.len()).ok_or(Error::Limit)?;
+        if total>MAX_TOTAL_RECORDS { return Err(Error::Limit); }
+        for k in keys {
+            let k=Key::parse(k)?;
+            check_ref(&mut refs,&k.reference,&k.identity)?;
+            if let Some(old)=secrets.get(&k.identity) {
+                if old!=&k.secret { return Err(Error::SecretConflict); }
+            } else {
+                if secrets.len()>=MAX_KEYS { return Err(Error::Limit); }
+                secrets.insert(k.identity.clone(),k.secret);
+            }
+            if !keys_present.contains_key(&k.reference) && keys_present.len()>=MAX_KEYS {
+                return Err(Error::Limit);
+            }
+            keys_present.insert(k.reference,k.identity);
+        }
+        for v in rows {
+            let (id,r)=Record::parse(v,&binding)?;
+            check_ref(&mut refs,&r.reference,&r.identity)?;
+            let gap=c.manifest.declares_missing_key(&r.reference,r.observed_ms,&r.kind,&r.outcome);
+            if let Some(old)=records.get_mut(&id) {
+                if old.record!=r { return Err(Error::RecordConflict); }
+                old.all_occurrences_declare_gap &= gap;
+                old.some_occurrence_declares_gap |= gap;
+            } else {
+                records.insert(id,RecordState{
+                    record:r,all_occurrences_declare_gap:gap,some_occurrence_declares_gap:gap,
+                });
+            }
+        }
+    }
+    let mut summary=SyntheticSummary {
+        unique_records:records.len(),records_with_keys:0,
+        records_declared_missing_key:0,locally_recovered_key_records:0,
+    };
+    for state in records.values() {
+        let r=&state.record;
+        // A missing reference cannot silently alias a different reference,
+        // even if the full identity happens to be known elsewhere.
+        if keys_present.get(&r.reference)==Some(&r.identity) {
+            summary.records_with_keys+=1;
+            if state.some_occurrence_declares_gap { summary.locally_recovered_key_records+=1; }
+        } else if state.all_occurrences_declare_gap {
+            summary.records_declared_missing_key+=1;
+        } else { return Err(Error::MissingKey); }
+    }
+    Ok(summary)
+}
+fn check_ref(refs:&mut BTreeMap<String,KeyIdentity>,reference:&str,identity:&KeyIdentity)->Result<(),Error>{
+    if let Some(old)=refs.get(reference) {
+        if old!=identity { return Err(Error::IdentityConflict); }
+    } else {
+        if refs.len()>=MAX_KEYS { return Err(Error::Limit); }
+        refs.insert(reference.to_owned(),identity.clone());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+    fn binding(seq:u64)->Value {
+        json!({"profile":"egressio-evidence-v1","tenant":"t1","site":"example.invalid",
+            "incident":"i1","chain":"c1","artifact":"a1","capture":"c2","recipient_revision":"1",
+            "recipient_kid":URL_SAFE_NO_PAD.encode([1;32]),"scope_id":"s1",
+            "sequence":seq.to_string(),"start_ms":"10","end_ms":"20","payload_schema":"records-v1"})
+    }
+    fn manifest(gap:bool)->UntrustedManifest {
+        let coverage=if gap {json!([{"start_ms":"10","end_ms":"20","scope_id":"s1","kind":"email",
+            "outcome":"forwarded","state":"partial","reason":"missing_epoch_key","known_count":"1","key_ref":"k1"}])}
+            else {json!([])};
+        let chunks:Vec<_>=(1..=2).map(|seq|json!({"binding":binding(seq),"bytes":"49",
+            "sha256":URL_SAFE_NO_PAD.encode([2;32]),"published_ms":"30","availability":"available"})).collect();
+        let v=json!({"profile":"egressio-evidence-v1","issuer":"issuer-test","issued_ms":"40",
+            "tenant":"t1","site":"example.invalid","incident":"i1","chain":"c1","artifact":"a1","capture":"c2",
+            "recipient_revision":"1","recipient_kid":URL_SAFE_NO_PAD.encode([1;32]),"revision":"1",
+            "scope_id":"s1","scope_label":"redacted","observation_start_ms":"10","observation_end_ms":"20",
+            "state":"final","coverage":coverage,"chunks":chunks});
+        manifest::parse_untrusted(&serde_json::to_vec(&v).unwrap()).unwrap()
+    }
+    fn key()->Value {json!({"key_ref":"k1","authority":"a1","generation":"g1","epoch":"7","secret":URL_SAFE_NO_PAD.encode([3;32])})}
+    fn record()->Value {json!({"id":"r1","key_ref":"k1","authority":"a1","generation":"g1","epoch":"7",
+        "kind":"email","detector_version":"test","normalization_version":"test","hash_version":"test",
+        "fingerprint":URL_SAFE_NO_PAD.encode([4;16]),"observed_ms":"15","outcome":"forwarded",
+        "endpoint_template":null,"context_label":"random-label","ip_prefix":"192.0.2.0/24"})}
+    fn payload(seq:u64,keys:Value,records:Value)->Vec<u8>{
+        serde_json::to_vec(&json!({"binding":binding(seq),"keys":keys,"records":records})).unwrap()
+    }
+    fn candidate<'a>(m:&'a UntrustedManifest,seq:u64,p:&'a [u8])->Candidate<'a>{
+        Candidate{manifest:m,sequence:seq,plaintext:p}
+    }
+    #[test]
+    fn declared_gap_is_not_a_match_and_can_be_recovered() {
+        let m=manifest(true);
+        let a=payload(1,json!([]),json!([record()]));
+        let b=payload(2,json!([key()]),json!([record()]));
+        let s=validate_synthetic(&[candidate(&m,1,&a)]).unwrap();
+        assert_eq!(s.records_declared_missing_key,1); assert_eq!(s.records_with_keys,0);
+        let s=validate_synthetic(&[candidate(&m,1,&a),candidate(&m,2,&b)]).unwrap();
+        assert_eq!(s.unique_records,1);assert_eq!(s.records_with_keys,1);
+        assert_eq!(s.locally_recovered_key_records,1);
+        let m=manifest(false);
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&a)]),Err(Error::MissingKey));
+    }
+    #[test]
+    fn mismatched_key_identity_fails_even_with_gap() {
+        let m=manifest(true);
+        let mut r=record();r["epoch"]=json!("8");
+        let p=payload(1,json!([key()]),json!([r]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]),Err(Error::IdentityConflict));
+        let mut k=key();k["secret"]=json!(URL_SAFE_NO_PAD.encode([5;32]));
+        let p=payload(1,json!([key(),k]),json!([record()]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]),Err(Error::SecretConflict));
+    }
+    #[test]
+    fn record_conflict_and_scope_are_rejected() {
+        let m=manifest(true);
+        let mut r=record();r["outcome"]=json!("uncertain");
+        let p=payload(1,json!([key()]),json!([record(),r]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]),Err(Error::RecordConflict));
+        let mut r=record();r["observed_ms"]=json!("20");
+        let p=payload(1,json!([key()]),json!([r]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]),Err(Error::Binding));
+        let p=payload(2,json!([key()]),json!([record()]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]),Err(Error::Binding));
+    }
+    #[test]
+    fn only_canonical_truncated_network_prefixes() {
+        for p in ["192.0.2.0/24","2001:db8::/64"] { assert!(prefix(&json!(p)).is_ok()); }
+        for p in ["192.0.2.1/24","192.0.2.0/32","2001:db8::1/64","2001:0db8::/64","2001:db8::/128"] {
+            assert_eq!(prefix(&json!(p)),Err(Error::AddressPrefix));
+        }
+    }
+}

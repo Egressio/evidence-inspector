@@ -5,7 +5,7 @@ use crate::{canonical_json, evidence_frame, jws};
 use serde_json::{Map, Value};
 use std::fmt;
 
-const PROFILE: &str = "egressio-evidence-v1";
+pub(crate) const PROFILE: &str = "egressio-evidence-v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -31,19 +31,19 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-type Obj = Map<String, Value>;
+pub(crate) type Obj = Map<String, Value>;
 
-fn object<'a>(v: &'a Value, fields: &[&str]) -> Result<&'a Obj, Error> {
+pub(crate) fn object<'a>(v: &'a Value, fields: &[&str]) -> Result<&'a Obj, Error> {
     let o = v.as_object().ok_or(Error::Object)?;
     if o.len() != fields.len() || !fields.iter().all(|f| o.contains_key(*f)) {
         return Err(Error::Fields);
     }
     Ok(o)
 }
-fn string<'a>(v: &'a Value) -> Result<&'a str, Error> {
+pub(crate) fn string<'a>(v: &'a Value) -> Result<&'a str, Error> {
     v.as_str().ok_or(Error::Type)
 }
-fn id(v: &Value, site: bool) -> Result<String, Error> {
+pub(crate) fn id(v: &Value, site: bool) -> Result<String, Error> {
     let s = string(v)?;
     let cap = if site { 512 } else { 128 };
     if s.is_empty() || s.len() > cap || !s.bytes().all(|b| {
@@ -67,24 +67,24 @@ pub(crate) fn decimal(v: &Value, positive: bool) -> Result<u64, Error> {
 fn nullable_decimal(v: &Value) -> Result<Option<u64>, Error> {
     if v.is_null() { Ok(None) } else { decimal(v, false).map(Some) }
 }
-fn fixed<const N: usize>(v: &Value) -> Result<[u8; N], Error> {
+pub(crate) fn fixed<const N: usize>(v: &Value) -> Result<[u8; N], Error> {
     let s = string(v)?;
     if s.len() != (N * 8).div_ceil(6) { return Err(Error::Bytes); }
     jws::decode(s.as_bytes()).map_err(|_| Error::Bytes)?.try_into().map_err(|_| Error::Bytes)
 }
-fn profile(v: &Value, expected: &str) -> Result<(), Error> {
+pub(crate) fn profile(v: &Value, expected: &str) -> Result<(), Error> {
     if string(v)? != expected { return Err(Error::Profile); }
     Ok(())
 }
-fn one_of(v: &Value, allowed: &[&str]) -> Result<String, Error> {
+pub(crate) fn one_of(v: &Value, allowed: &[&str]) -> Result<String, Error> {
     let s = string(v)?;
     if !allowed.contains(&s) { return Err(Error::Enum); }
     Ok(s.to_owned())
 }
-fn optional_enum(v: &Value, allowed: &[&str]) -> Result<Option<String>, Error> {
+pub(crate) fn optional_enum(v: &Value, allowed: &[&str]) -> Result<Option<String>, Error> {
     if v.is_null() { Ok(None) } else { one_of(v, allowed).map(Some) }
 }
-fn interval(start: u64, end: u64) -> Result<(), Error> {
+pub(crate) fn interval(start: u64, end: u64) -> Result<(), Error> {
     if start >= end { Err(Error::Interval) } else { Ok(()) }
 }
 
@@ -135,7 +135,7 @@ pub struct Binding {
     aad: Vec<u8>,
 }
 impl Binding {
-    fn parse(v: &Value) -> Result<Self, Error> {
+    pub(crate) fn parse(v: &Value) -> Result<Self, Error> {
         let o = object(v, &[
             "profile","tenant","site","incident","chain","artifact","capture",
             "recipient_revision","recipient_kid","sequence","scope_id","start_ms",
@@ -203,16 +203,16 @@ impl Descriptor {
     }
 }
 
-struct Coverage {
+pub(crate) struct Coverage {
     start_ms: u64,
     end_ms: u64,
     scope_id: String,
-    _kind: Option<String>,
-    _outcome: Option<String>,
-    _state: String,
-    _reason: Option<String>,
+    kind: Option<String>,
+    outcome: Option<String>,
+    state: String,
+    reason: Option<String>,
     _known_count: Option<u64>,
-    _key_ref: Option<String>,
+    key_ref: Option<String>,
 }
 impl Coverage {
     fn parse(v: &Value) -> Result<Self, Error> {
@@ -230,12 +230,12 @@ impl Coverage {
         Ok(Self {
             start_ms, end_ms,
             scope_id: id(&o["scope_id"], false)?,
-            _kind: optional_enum(&o["kind"], &["email","phone","iban","card"])?,
-            _outcome: optional_enum(&o["outcome"], &["observed_only","forwarded","uncertain"])?,
-            _state: one_of(&o["state"], &["complete","partial","pending","lost","unknown"])?,
-            _reason: reason,
+            kind: optional_enum(&o["kind"], &["email","phone","iban","card"])?,
+            outcome: optional_enum(&o["outcome"], &["observed_only","forwarded","uncertain"])?,
+            state: one_of(&o["state"], &["complete","partial","pending","lost","unknown"])?,
+            reason,
             _known_count: nullable_decimal(&o["known_count"])?,
-            _key_ref: key_ref,
+            key_ref,
         })
     }
 }
@@ -251,8 +251,16 @@ pub struct UntrustedManifest {
     descriptors: Vec<Descriptor>,
     observation_start_ms: u64,
     observation_end_ms: Option<u64>,
+    coverage: Vec<Coverage>,
 }
 impl UntrustedManifest {
+    pub(crate) fn declares_missing_key(&self, key_ref: &str, observed_ms: u64, kind: &str, outcome: &str) -> bool {
+        self.coverage.iter().any(|c| {
+            c.reason.as_deref() == Some("missing_epoch_key") && matches!(c.state.as_str(), "partial" | "lost" | "unknown")
+                && c.key_ref.as_deref() == Some(key_ref) && c.start_ms <= observed_ms && observed_ms < c.end_ms
+                && c.kind.as_deref().is_none_or(|k| k == kind) && c.outcome.as_deref().is_none_or(|o| o == outcome)
+        })
+    }
     pub fn claims(&self) -> &[u8] { &self.claims }
     pub fn identity(&self) -> &ArtifactIdentity { &self.identity }
     pub fn revision(&self) -> u64 { self.revision }
@@ -286,12 +294,15 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
     if let Some(end) = end { interval(start, end)?; }
     let _state = one_of(&o["state"], &["admitting","draining","final"])?;
     let entries = o["coverage"].as_array().ok_or(Error::Type)?;
+    let mut coverage = Vec::new();
+    coverage.try_reserve_exact(entries.len()).map_err(|_| Error::Limit)?;
     for v in entries {
         let c = Coverage::parse(v)?;
         if c.scope_id != identity.scope_id || c.start_ms < start
             || end.is_some_and(|e| c.end_ms > e) {
             return Err(Error::Coverage);
         }
+        coverage.push(c);
     }
     let chunks = o["chunks"].as_array().ok_or(Error::Type)?;
     if chunks.len() > evidence_frame::MAX_CHUNKS as usize { return Err(Error::Limit); }
@@ -311,7 +322,7 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
     Ok(UntrustedManifest {
         claims: payload.to_vec(),
         identity, revision, issued_ms, issuer, descriptors,
-        observation_start_ms: start, observation_end_ms: end,
+        observation_start_ms: start, observation_end_ms: end, coverage,
     })
 }
 
