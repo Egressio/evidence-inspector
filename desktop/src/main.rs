@@ -2,7 +2,11 @@
 //! No customer data import, key or trust provisioning. Real-data controls
 //! stay disabled until the cryptographic and producer parity gates pass.
 use eframe::egui::{self, Color32, RichText, Frame, Margin, Stroke};
-use egressio_evidence::{demo_reconciliation::{self, DemoResult}, demo_reports::{self, Durability, Format}};
+use egressio_evidence::{demo_reconciliation::{Kind,Outcomes}, demo_reports::{self,Durability,Format}};
+#[cfg(not(feature="qualification-demo"))]
+use egressio_evidence::demo_reconciliation;
+#[cfg(feature="qualification-demo")]
+use egressio_crypto_experiment::{qualification_demo,workflow::RunResult,workflow_reports};
 use std::{ffi::{OsStr,OsString},path::Path, sync::{Arc, atomic::{AtomicBool,AtomicU64,Ordering},mpsc}, time::Duration};
 
 const MIDNIGHT:Color32=Color32::from_rgb(19,15,40);
@@ -41,10 +45,64 @@ fn absolute_export_path(path:&str)->bool{
     Path::new(path).is_absolute()
 }
 
+#[cfg(not(feature="qualification-demo"))]
+type UiResult=demo_reconciliation::DemoResult;
+#[cfg(feature="qualification-demo")]
+type UiResult=RunResult;
+#[cfg(not(feature="qualification-demo"))]
+const DEMO_ROWS:u64=demo_reconciliation::DEMO_ROWS;
+#[cfg(feature="qualification-demo")]
+const DEMO_ROWS:u64=qualification_demo::ROWS;
+
+struct FieldView {row:u64,column:usize,kind:Kind,outcomes:Outcomes}
+struct SummaryView {rows:u64,matched:usize,forwarded:usize,fields:Vec<FieldView>}
+#[cfg(not(feature="qualification-demo"))]
+fn summary(result:&UiResult)->Option<SummaryView>{
+    Some(SummaryView{rows:result.rows(),matched:result.matched_rows(),forwarded:result.forwarded_rows(),
+        fields:result.records().iter().flat_map(|r|r.fields.iter().map(move|f|FieldView{
+            row:r.row,column:f.column,kind:f.kind,outcomes:f.outcomes})).collect()})
+}
+#[cfg(feature="qualification-demo")]
+fn summary(result:&UiResult)->Option<SummaryView>{
+    let r=result.report()?;
+    Some(SummaryView{rows:r.rows(),matched:r.matches().len(),
+        forwarded:r.matches().iter().filter(|r|r.outcomes.forwarded).count(),
+        fields:r.matches().iter().flat_map(|r|r.fields.iter().map(move|f|FieldView{
+            row:r.row,column:f.column,kind:f.kind,outcomes:f.outcomes})).collect()})
+}
+#[cfg(not(feature="qualification-demo"))]
+fn run_demo(cancelled:impl FnMut()->bool,progress:impl FnMut(u64))->Result<UiResult,()>{
+    demo_reconciliation::run_demo(cancelled,progress).map_err(|_|())
+}
+#[cfg(feature="qualification-demo")]
+fn run_demo(cancelled:impl FnMut()->bool,progress:impl FnMut(u64))->Result<UiResult,()>{
+    qualification_demo::run(cancelled,progress).map_err(|_|())
+}
+
+enum ExportFailure{Published(String),Failed(String)}
+fn export_error(e:demo_reports::Error)->ExportFailure{
+    if matches!(e,demo_reports::Error::PublishedCleanupFailed
+        |demo_reports::Error::PublishedDirectorySyncFailed(..)
+        |demo_reports::Error::PublishedCleanupAndSyncFailed(..)){
+        ExportFailure::Published(format!("{e}"))
+    }else{ExportFailure::Failed(format!("{e}"))}
+}
+#[cfg(not(feature="qualification-demo"))]
+fn export_report(result:&UiResult,format:Format,path:&Path)->Result<Durability,ExportFailure>{
+    demo_reports::write_new(result,format,path).map_err(export_error)
+}
+#[cfg(feature="qualification-demo")]
+fn export_report(result:&UiResult,format:Format,path:&Path)->Result<Durability,ExportFailure>{
+    workflow_reports::write_new(result,format,path).map_err(|e|match e{
+        workflow_reports::Error::Publish(e)=>export_error(e),
+        _=>ExportFailure::Failed(format!("{e:?}")),
+    })
+}
+
 struct Work {
     cancel:Arc<AtomicBool>,
     progress:Arc<AtomicU64>,
-    receiver:mpsc::Receiver<Result<DemoResult,demo_reconciliation::Error>>,
+    receiver:mpsc::Receiver<Result<UiResult,()>>,
 }
 impl Drop for Work {fn drop(&mut self){self.cancel.store(true,Ordering::Relaxed);}}
 
@@ -53,7 +111,7 @@ struct App {
     page:Page,
     dark:bool,
     work:Option<Work>,
-    result:Option<DemoResult>,
+    result:Option<UiResult>,
     filter:Filter,
     notice:Option<&'static str>,
     export_path:String,
@@ -95,7 +153,7 @@ impl App {
         let (tx,rx)=mpsc::channel();
         let c=cancel.clone();let p=progress.clone();
         let spawned=std::thread::Builder::new().name("synthetic-reconcile".into()).spawn(move||{
-            let result=demo_reconciliation::run_demo(||c.load(Ordering::Relaxed),|n|p.store(n,Ordering::Relaxed));
+            let result=run_demo(||c.load(Ordering::Relaxed),|n|p.store(n,Ordering::Relaxed));
             let _=tx.send(result);
         });
         if spawned.is_ok(){self.work=Some(Work{cancel,progress,receiver:rx});}
@@ -182,11 +240,15 @@ impl App {
                 "Téléphone : pour les futurs imports avec le profil pii-v1, utilisez le même format que sur le site. Les séparateurs pris en charge seront ignorés, mais 06…, +33 6… et 0033 6… resteront distincts.",
                 "Phone: for future imports using the pii-v1 profile, use the same number format as on the site. Supported separators will be ignored, but 06…, +33 6… and 0033 6… will remain distinct.",
             ));
+            #[cfg(not(feature="qualification-demo"))]
             ui.label(self.tr("Le profil PII du proxy n'est pas encore intégré. L'exemple ne reproduit pas ses empreintes.",
                 "The shared proxy PII profile is not integrated. Demo fingerprints are not proxy-compatible."));
+            #[cfg(feature="qualification-demo")]
+            ui.label(self.tr("Signature, HPKE et BLAKE3 réellement exécutés sur le profil fictif. Le profil pii-v1 reste à intégrer.",
+                "Actual signature, HPKE and BLAKE3 execution on the fictional profile. pii-v1 integration remains pending."));
         });
         if let Some(work)=&self.work{
-            let p=work.progress.load(Ordering::Relaxed) as f32/demo_reconciliation::DEMO_ROWS as f32;
+            let p=work.progress.load(Ordering::Relaxed) as f32/DEMO_ROWS as f32;
             ui.add(egui::ProgressBar::new(p).show_percentage());
             if ui.button(self.tr("Annuler","Cancel")).clicked(){work.cancel.store(true,Ordering::Relaxed);}
         }else if self.action(ui,self.tr("Lancer le rapprochement synthétique","Run synthetic reconciliation"),true){self.start();}
@@ -199,10 +261,14 @@ impl App {
         self.heading(ui,self.tr("Résultats de l'analyse","Analysis results"),self.tr("Calcul réel sur un jeu fictif — aucune conclusion sur une fuite réelle.",
             "Actual computation on a fictional dataset — no conclusion about a real breach."));
         let Some(result)=self.result.take()else{return};
+        let Some(view)=summary(&result)else{
+            ui.label(self.tr("Aucune preuve exploitable ; CSV non analysé.","No matchable evidence; CSV not scanned."));
+            self.result=Some(result);return;
+        };
         ui.columns(3,|cols|{
-            self.card().show(&mut cols[0],|ui|{ui.label(self.tr("Lignes analysées","Rows scanned"));ui.label(RichText::new(result.rows().to_string()).size(30.).strong());});
-            self.card().show(&mut cols[1],|ui|{ui.label(self.tr("Lignes rapprochées","Matched rows"));ui.label(RichText::new(result.matched_rows().to_string()).size(30.).strong());});
-            self.card().show(&mut cols[2],|ui|{ui.label(self.tr("Transmission","Forwarded"));ui.label(RichText::new(result.forwarded_rows().to_string()).size(30.).strong());});
+            self.card().show(&mut cols[0],|ui|{ui.label(self.tr("Lignes analysées","Rows scanned"));ui.label(RichText::new(view.rows.to_string()).size(30.).strong());});
+            self.card().show(&mut cols[1],|ui|{ui.label(self.tr("Lignes rapprochées","Matched rows"));ui.label(RichText::new(view.matched.to_string()).size(30.).strong());});
+            self.card().show(&mut cols[2],|ui|{ui.label(self.tr("Transmission","Forwarded"));ui.label(RichText::new(view.forwarded.to_string()).size(30.).strong());});
         });
         ui.label(self.tr("Une absence de correspondance ne prouve pas une absence d'exposition. Une ligne n'est pas une personne.",
             "No match does not establish absence of exposure. A row is not a person."));
@@ -217,13 +283,11 @@ impl App {
             });
             egui::Grid::new("matches").striped(true).num_columns(4).show(ui,|ui|{
                 ui.strong(self.tr("Ligne","Row"));ui.strong(self.tr("Champ","Field"));ui.strong(self.tr("Type","Kind"));ui.strong(self.tr("Statut principal","Primary outcome"));ui.end_row();
-                for record in result.records(){
-                    for field in &record.fields{
-                        let primary=field.outcomes.primary();
-                        if !matches!((self.filter,primary),(Filter::All,_)|(Filter::Forwarded,"forwarded")|(Filter::Observed,"observed_only")|(Filter::Uncertain,"uncertain")){continue;}
-                        ui.monospace(record.row.to_string());ui.label(field.column.to_string());ui.label(field.kind.label());
-                        ui.label(match primary{"forwarded"=>self.tr("Transmis","Forwarded"),"observed_only"=>self.tr("Observé seul","Observed only"),_=>self.tr("Incertain","Uncertain")});ui.end_row();
-                    }
+                for field in &view.fields{
+                    let primary=field.outcomes.primary();
+                    if !matches!((self.filter,primary),(Filter::All,_)|(Filter::Forwarded,"forwarded")|(Filter::Observed,"observed_only")|(Filter::Uncertain,"uncertain")){continue;}
+                    ui.monospace(field.row.to_string());ui.label(field.column.to_string());ui.label(field.kind.label());
+                    ui.label(match primary{"forwarded"=>self.tr("Transmis","Forwarded"),"observed_only"=>self.tr("Observé seul","Observed only"),_=>self.tr("Incertain","Uncertain")});ui.end_row();
                 }
             });
         });
@@ -242,16 +306,14 @@ impl App {
                     "Enter an absolute path; the current directory is not used."));
             }
             if self.action(ui,self.tr("Exporter localement","Export locally"),absolute){
-                self.export_status=Some(match demo_reports::write_new(&result,self.format,Path::new(&self.export_path)){
+                self.export_status=Some(match export_report(&result,self.format,Path::new(&self.export_path)){
                     Ok(Durability::FileAndDirectory)=>self.tr("Rapport synthétique enregistré et synchronisé.","Synthetic report saved and synchronized.").to_owned(),
                     Ok(Durability::FileOnly)=>self.tr("Rapport enregistré. Fichier synchronisé ; durabilité du répertoire après coupure non confirmée.",
                         "Report saved. File synchronized; directory-entry crash durability unconfirmed.").to_owned(),
-                    Err(e @ (demo_reports::Error::PublishedCleanupFailed
-                        | demo_reports::Error::PublishedDirectorySyncFailed(..)
-                        | demo_reports::Error::PublishedCleanupAndSyncFailed(..)))=>format!("{}: {e}",
+                    Err(ExportFailure::Published(e))=>format!("{}: {e}",
                             self.tr("Publication effectuée, mais finalisation incomplète. Le fichier cible peut déjà exister.",
                                 "Published, but finalization incomplete. The destination may already exist.")),
-                    Err(e)=>format!("{}: {e}",self.tr("Échec de l'export","Export failed"))
+                    Err(ExportFailure::Failed(e))=>format!("{}: {e}",self.tr("Échec de l'export","Export failed"))
                 });
             }
             if let Some(status)=&self.export_status{ui.label(status);}
@@ -268,7 +330,10 @@ impl eframe::App for App{
         self.sidebar(ctx);
         egui::TopBottomPanel::top("top").show(ctx,|ui|{
             ui.horizontal(|ui|{
+                #[cfg(not(feature="qualification-demo"))]
                 ui.label(RichText::new(self.tr("DÉMONSTRATION • Aucune preuve réelle","DEMO • No real evidence")).strong());
+                #[cfg(feature="qualification-demo")]
+                ui.label(RichText::new(self.tr("QUALIFICATION CRYPTO • Données fictives","CRYPTO QUALIFICATION • Fictional data")).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button(if self.dark{"Light"}else{"Dark"}).clicked(){self.dark=!self.dark;self.apply_theme(ctx);}
                     if ui.button(if self.language==Language::Fr{"EN"}else{"FR"}).clicked(){self.language=if self.language==Language::Fr{Language::En}else{Language::Fr};}
@@ -348,4 +413,12 @@ mod tests{
         assert!(has_flag(&args,"--dark"));
         assert!(!has_flag(&args,"--results"));
     }
+    #[test]
+    fn frontend_result_adapter_keeps_row_and_outcome_semantics(){
+        let run=run_demo(||false,|_|{}).ok().unwrap();
+        let view=summary(&run).unwrap();
+        assert_eq!((view.rows,view.matched,view.forwarded),(6,4,2));
+        assert!(!view.fields.is_empty());
+    }
+
 }
