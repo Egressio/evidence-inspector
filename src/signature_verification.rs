@@ -499,4 +499,75 @@ mod tests {
         assert!(matches!(CandidateTrust::new(&root,&[0;32],&status(1,50,&[]),1,Mode::Fixture),Err(Error::KeyId)));
         assert!(matches!(CandidateTrust::new(&root,&kid(&r),&status(1,50,&[]),2,Mode::Fixture),Err(Error::StatusRollback)));
     }
+
+    fn framed(manifest: &[u8], cert: &[u8], body: Option<&[u8]>) -> Vec<u8> {
+        let mut frame = crate::evidence_frame::MAGIC.to_vec();
+        for field in [manifest, cert] {
+            frame.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            frame.extend_from_slice(field);
+        }
+        frame.extend_from_slice(&u32::from(body.is_some()).to_be_bytes());
+        if let Some(body) = body {
+            frame.extend_from_slice(&1u64.to_be_bytes());
+            frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            frame.extend_from_slice(body);
+        }
+        frame
+    }
+
+    #[test]
+    fn selection_authenticates_every_copy_and_unions_historical_bodies() {
+        use crate::authenticated_selection::{verify_selection, Error as SelectionError};
+        let f = fixture();
+        let recipient: [u8; 32] = manifest::fixed(&f["binding"]["recipient_kid"]).unwrap();
+        let wanted = expected(&recipient);
+        let t = trust();
+        let wire = f["manifest_jws"].as_str().unwrap();
+        let cert = f["certificate_jws"].as_str().unwrap().as_bytes();
+        let body = URL_SAFE_NO_PAD.decode(f["chunk_body_b64"].as_str().unwrap()).unwrap();
+        let old = framed(wire.as_bytes(), cert, Some(&body));
+        let mut latest = claims(wire);
+        let revision = manifest::decimal(&latest["revision"], true).unwrap();
+        latest["revision"] = json!((revision + 1).to_string());
+        latest["chunks"][0]["availability"] = json!("expired");
+        let later_wire = sign(&latest, &signer_key(), "egressio-evidence-manifest-v1");
+        let later = framed(&later_wire, cert, None);
+        let result = verify_selection(vec![later.as_slice(), old.as_slice()], &t, &wanted).unwrap();
+        assert_eq!(result.selected_revisions, vec![revision, revision + 1]);
+        assert_eq!(result.historical_chunks, 1);
+        assert_eq!(result.present_chunks, 0);
+        assert_eq!(result.unavailable_chunks, 0);
+        let only_later = verify_selection(vec![later.as_slice()], &t, &wanted).unwrap();
+        assert_eq!(only_later.unavailable_chunks, 1);
+        let missing = framed(wire.as_bytes(), cert, None);
+        assert_eq!(
+            verify_selection(vec![missing.as_slice(), later.as_slice()], &t, &wanted),
+            Err(SelectionError::Plan(crate::revision_plan::Error::MissingRequiredBody))
+        );
+        let mut corrupt = old.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            verify_selection(vec![old.as_slice(), corrupt.as_slice()], &t, &wanted),
+            Err(SelectionError::Authentication(Error::BodyDigest))
+        );
+        let mut trailing = old.clone();
+        trailing.push(0);
+        assert_eq!(
+            verify_selection(vec![trailing.as_slice()], &t, &wanted),
+            Err(SelectionError::Frame(crate::evidence_frame::Kind::TrailingBytes))
+        );
+        let mut wrong = expected(&recipient);
+        wrong.site = "shop.example.invalid";
+        assert_eq!(
+            verify_selection(vec![old.as_slice()], &t, &wrong),
+            Err(SelectionError::Authentication(Error::ExpectedArtifact))
+        );
+        let mut revoked = t;
+        revoked.advance_status(&status(2, 60, &[kid(&signer_key())])).unwrap();
+        assert_eq!(
+            verify_selection(vec![old.as_slice()], &revoked, &wanted),
+            Err(SelectionError::Authentication(Error::RevokedSigner))
+        );
+    }
+
 }
