@@ -1,0 +1,21 @@
+{
+  "test_only_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "public_jwk": {
+    "crv": "Ed25519",
+    "kty": "OKP",
+    "x": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+  },
+  "kid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+  "protected": {
+    "alg": "Ed25519",
+    "kid": "1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y",
+    "typ": "egressio-evidence-manifest-v1"
+  },
+  "payload": {
+    "profile": "egressio-evidence-v1",
+    "example": "serialization-only"
+  },
+  "canonical_protected": "{\"alg\":\"Ed25519\",\"kid\":\"1IG2tMH7J2wbJZnOf8LJzQitKf7LMvoAElsuDMVM54Y\",\"typ\":\"egressio-evidence-manifest-v1\"}",
+  "canonical_payload": "{\"example\":\"serialization-only\",\"profile\":\"egressio-evidence-v1\"}",
+  "jws": "eyJhbGciOiJFZDI1NTE5Iiwia2lkIjoiMUlHMnRNSDdKMndiSlpuT2Y4TEp6UWl0S2Y3TE12b0FFbHN1RE1WTTU0WSIsInR5cCI6ImVncmVzc2lvLWV2aWRlbmNlLW1hbmlmZXN0LXYxIn0.eyJleGFtcGxlIjoic2VyaWFsaXphdGlvbi1vbmx5IiwicHJvZmlsZSI6ImVncmVzc2lvLWV2aWRlbmNlLXYxIn0.JWF0VJKWVzt-4vyPrlETCJ6KOPe70LDEN0B8pC8WctXF_uIyHO4ubhQUrMog392fEtQn2bZ7r9zVfCHfc-zEBw"
+}
