@@ -6,7 +6,7 @@ Open-source, offline forensic tool for verifying encrypted incident evidence pro
 
 ## Run
 
-Rust 1.85 or newer. CI tests Rust 1.85.0 and stable on Windows, macOS and Linux. No runtime network access. The only external Rust dependency in this increment is Unix-only `libc`, for portable nonblocking open flags; no external runtime command is needed to validate a CSV.
+Rust 1.85 or newer. CI tests Rust 1.85.0 and stable on Windows, macOS and Linux. No runtime network access. The only direct external Rust dependency in this increment is Unix-only `nix` (with its transitive dependencies), for portable nonblocking open flags and safe file status operations; no external runtime command is needed to validate a CSV.
 
 ```sh
 cargo test --locked
@@ -21,9 +21,9 @@ Choose `comma` or `semicolon` explicitly. A structurally valid one-column file p
 - Ignore physically empty LF/CRLF lines before the header, between records and at EOF. The first nonblank record is the header. Empty lines within quoted fields are preserved. Quoted empty values, delimiter-only records and whitespace-only records are not blank lines and still obey the column-count rule.
 - Reject empty or duplicate header names after trimming leading/trailing whitespace for validation only (case-sensitive). Preserve actual field contents and leading zeros; no trimming of data, case folding or spreadsheet interpretation.
 - Reject malformed UTF-8/quotes, inconsistent shape, bare CR record separators and oversized input. Provisional limits: 1 MiB per logical record (including syntax and terminator), 256 KiB per decoded field, 256 columns. These are development limits, not qualified production capacity.
-- Only explicitly selected regular files are opened. On Unix, nonblocking open and a handle-level type check prevent a FIFO replacement between precheck and open from hanging the validator. This does not guarantee safety on hostile filesystems or against every possible device, reparse-point or OS-level I/O stall.
+- Only explicitly selected regular files are opened. On Unix, nonblocking open and a handle-level type check prevent a FIFO replacement between precheck and open from hanging the validator. After the opened handle is verified as a regular file, clear only the nonblocking status flag before reading; failure to restore blocking mode aborts the scan. This does not guarantee safety on hostile filesystems or against every possible device, reparse-point or OS-level I/O stall.
 - Interrupted reads are retried. Errors identify the logical nonblank record, physical LF/CRLF line and field index (not a character offset); structural/header errors identify the record start, parser errors the position of detection. I/O errors include their safe category and available OS error number, not source paths or arbitrary error text.
-- Prints counts, delimiter warnings or safe error locations only. A successful exit means structural validity, not successful evidence matching or absence of exposure. No output files.
+- Prints counts, delimiter warnings or safe error locations only. A successful exit means structural validity, not successful evidence matching or absence of exposure. No output files. The complete `--help` text goes to stdout; usage errors and diagnostics go to stderr. Non-regular inputs are rejected with an explicit instruction to select a regular file.
 
 ## Implementation sequence
 
