@@ -353,6 +353,7 @@ dependencies = [
  "hpke 0.13.0",
  "rand_core 0.9.5",
  "serde_json",
+ "sha2 0.10.9",
  "zeroize",
 ]
 

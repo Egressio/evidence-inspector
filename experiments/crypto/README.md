@@ -1,9 +1,9 @@
 # EI-1 candidate cryptography experiment
 
-Test-only separate workspace, deliberately outside the application dependency graph.
-The pinned hpke 0.13.0 / age 0.12.1 experiment evaluates compatibility with the current Rust 1.85 MSRV, not a production selection or an audit claim. The older HPKE release is intentionally just a comparison baseline; the newer backend candidate remains to be evaluated before production. No primitive implementation is written here. No customer data, no production decrypt command, no persisted private keys.
+Isolated candidate workspace, deliberately outside the application dependency graph.
+The pinned hpke 0.13.0 / age 0.12.1 experiment evaluates compatibility with the current Rust 1.85 MSRV, not a production selection or an audit claim. The older HPKE release is intentionally just a comparison baseline; the newer backend candidate remains to be evaluated before production. No primitive implementation is written here. No customer data, no production decrypt command. The new recipient module prepares and unlocks encrypted keyfile bytes in memory only; no file-writing or application integration.
 
-Tests: RFC 9180 sequence-zero decryption, independent envelope, modified AAD/info/key/tag, noncanonical and noncontributive encapsulation, fresh recipient and challenge domain separation, age passphrase round-trip and pre-KDF maximum. Test-only age work factor 4 is intentionally not allowed for real files. Full signed enrollment, key-file format, bounded strict age header, authenticated trust store, memory lifetime review and backend selection remain gates.
+Tests: RFC 9180 sequence-zero decryption, independent envelope, modified AAD/info/key/tag, noncanonical and noncontributive encapsulation, fresh recipient and challenge domain separation, age passphrase round-trip and pre-KDF maximum. Test-only age work factor 4 is intentionally not allowed for real files. The recipient module adds the candidate canonical key object, tenant and public/private binding, strict single-scrypt header with explicit file/work-factor bounds, and zeroizing buffers. Full signed enrollment, authenticated trust store, platform key-file persistence, real work-factor UX, memory lifetime review and backend selection remain gates.
 
 Run: cargo test --manifest-path experiments/crypto/Cargo.toml --locked
 

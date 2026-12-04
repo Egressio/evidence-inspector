@@ -1,5 +1,7 @@
-//! Test-only candidate backend. No production decrypt/export API.
+//! Isolated candidate backend. No production decrypt/export API.
 //! Do not use customer secrets in this experiment.
+
+pub mod recipient;
 #[cfg(test)]
 mod tests {
     use age::secrecy::SecretString;
