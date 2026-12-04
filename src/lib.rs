@@ -10,5 +10,7 @@ pub mod payload;
 
 pub mod signature_verification;
 
+pub mod demo_reconciliation;
+
 #[cfg(test)]
 mod synthetic_envelope_tests;

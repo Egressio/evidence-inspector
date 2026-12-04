@@ -60,3 +60,7 @@ See the [qualification checkpoint](docs/ei0-qualification-checkpoint.md) and [fi
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 
 Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. No server implementation is included.
+
+### EI-2 exact matching foundation (synthetic only)
+
+`demo_reconciliation::run_demo` executes a bounded exact-match index and streaming CSV scan on an embedded fictional dataset. It preserves row identity, deduplicates values within a row, retains outcome flags and synthetic scope provenance, checks mapping at the header and stops on consumer error/cancellation. The fixture-only SHA-256 adapter is explicitly not Egressio PII fingerprinting. No caller-supplied evidence or CSV can reach this demo; a shared licensed producer normalizer/hash adapter, authenticated payload handling and secret-memory qualification are required before real reconciliation.
