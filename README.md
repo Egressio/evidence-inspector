@@ -41,6 +41,10 @@ The v1 number-free canonical JSON gate checks exact string serialization, UTF-16
 
 `manifest::parse_untrusted` checks exact fields, canonical decimal strings, identifier and byte encodings, observation and binding intervals, artifact-wide identity, sequence order, descriptor sizes, and coverage scope. It retains immutable descriptor bindings and exact proposed HPKE AAD for later verification. Availability is excluded from immutable-descriptor comparison. The reason registry remains provisional; this parser does not authorize signed gaps, establish authenticity or reconcile evidence. No new dependency.
 
+### Historical revision planning (library only)
+
+The provisional planner accepts at most 32 selected revisions of one artifact (at most 2048 unique chunk descriptors), checks exact canonical claim equality for duplicate revision numbers and immutable descriptor consistency, and retains the union of supplied sequences. The latest revision defines claimed availability, not local possession. Every selected required body must be present in at least one selected revision; signed expiry/deletion is still only a claim at this stage. Historical availability and body absence are never authentication results. Actual digest and signature verification and multi-artifact matching remain separate future gates. No new dependency.
+
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 
 Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. No server implementation is included.

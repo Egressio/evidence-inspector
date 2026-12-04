@@ -243,6 +243,7 @@ impl Coverage {
 /// No Debug to avoid accidental metadata logging. This is intentionally not
 /// named VerifiedManifest. It has no authorization or trust semantics.
 pub struct UntrustedManifest {
+    claims: Vec<u8>,
     identity: ArtifactIdentity,
     revision: u64,
     issued_ms: u64,
@@ -252,6 +253,7 @@ pub struct UntrustedManifest {
     observation_end_ms: Option<u64>,
 }
 impl UntrustedManifest {
+    pub fn claims(&self) -> &[u8] { &self.claims }
     pub fn identity(&self) -> &ArtifactIdentity { &self.identity }
     pub fn revision(&self) -> u64 { self.revision }
     pub fn issuer(&self) -> &str { &self.issuer }
@@ -307,6 +309,7 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
         descriptors.push(d);
     }
     Ok(UntrustedManifest {
+        claims: payload.to_vec(),
         identity, revision, issued_ms, issuer, descriptors,
         observation_start_ms: start, observation_end_ms: end,
     })
