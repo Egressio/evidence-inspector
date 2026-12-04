@@ -27,7 +27,7 @@ Choose `comma` or `semicolon` explicitly. A structurally valid one-column file p
 
 ## Implementation sequence
 
-The proposed `egressio-evidence-v1` compatibility profile is owned by the Egressio producer repository. This repository contains the client implementation and [synthetic interoperability fixtures](fixtures/README.md), not normative contracts, architecture decisions or qualification policy. Producer contract relocation is tracked by secure-proxy PR #143; the draft profile and backend are not production-approved. The CSV validator does not consume evidence files yet. A released client will identify the approved producer profile revision in its compatibility metadata.
+The proposed `egressio-evidence-v1` compatibility profile is owned by the Egressio producer repository. This repository contains the client implementation and [synthetic interoperability fixtures](fixtures/README.md), not normative contracts, architecture decisions or qualification policy. For independent review of the development baseline, the [historical v1 draft at 9e5a01c](https://github.com/Egressio/evidence-inspector/blob/9e5a01c7b4f7b6183e0a0c0841fccaa4c1a4d2fb/docs/ei0-wire-profile-v1.md) remains publicly accessible. It is a non-normative snapshot, not the current producer contract or an approved compatibility revision. The current normative contract is maintained privately, so third parties cannot independently verify every subsequent contract change from this repository alone. The draft profile and backend are not production-approved. The CSV validator does not consume evidence files yet. A released client will identify the approved producer profile revision in its compatibility metadata.
 
 ### Evidence framing (library only)
 
