@@ -35,3 +35,28 @@ fn directory_has_clear_error() {
         "Select a regular file."
     );
 }
+
+#[test]
+fn missing_file_has_safe_os_error() {
+    let path = std::env::temp_dir().join(format!(
+        "egressio-missing-{}-{}.csv",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    assert!(!path.exists());
+    let output = cli()
+        .arg("inspect-csv")
+        .arg(&path)
+        .arg("comma")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap().trim_end(),
+        "Cannot open selected regular file: NotFound (OS error 2)."
+    );
+}

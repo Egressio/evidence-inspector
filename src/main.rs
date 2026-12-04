@@ -100,7 +100,10 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
         Err(OpenError::Io(e)) => {
-            eprintln!("Cannot open selected regular file: {:?} (OS code {:?}).", e.kind(), e.raw_os_error());
+            match e.raw_os_error() {
+                Some(code) => eprintln!("Cannot open selected regular file: {:?} (OS error {code}).", e.kind()),
+                None => eprintln!("Cannot open selected regular file: {:?}.", e.kind()),
+            }
             return ExitCode::from(1);
         }
     };
