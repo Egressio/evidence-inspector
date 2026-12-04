@@ -179,8 +179,8 @@ impl App {
                 }
             });
             ui.label(self.tr(
-                "Téléphone : utilisez le même format que sur le site. Les séparateurs sont ignorés, mais 06…, +33 6… et 0033 6… ne sont pas équivalents.",
-                "Phone: use the same number format as on the site. Separators are ignored, but 06…, +33 6… and 0033 6… are not equivalent.",
+                "Téléphone : pour les futurs imports avec le profil pii-v1, utilisez le même format que sur le site. Les séparateurs pris en charge seront ignorés, mais 06…, +33 6… et 0033 6… resteront distincts.",
+                "Phone: for future imports using the pii-v1 profile, use the same number format as on the site. Supported separators will be ignored, but 06…, +33 6… and 0033 6… will remain distinct.",
             ));
             ui.label(self.tr("Le profil PII du proxy n'est pas encore intégré. L'exemple ne reproduit pas ses empreintes.",
                 "The shared proxy PII profile is not integrated. Demo fingerprints are not proxy-compatible."));
