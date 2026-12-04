@@ -1,0 +1,54 @@
+name: Native desktop development
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libxinerama-dev xvfb xauth xdotool imagemagick
+      - run: cargo +stable build --manifest-path desktop/Cargo.toml --locked
+      - run: cargo +stable test --manifest-path desktop/Cargo.toml --locked
+      - run: git diff --exit-code -- desktop/Cargo.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence-desktop-${{ matrix.os }}-unsigned
+          path: |
+            desktop/target/debug/egressio-evidence-desktop
+            desktop/target/debug/egressio-evidence-desktop.exe
+      - name: Native smoke capture
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          mkdir -p captures
+          timeout --kill-after=5s 45s xvfb-run -a bash -euc '
+            export LIBGL_ALWAYS_SOFTWARE=1 WINIT_UNIX_BACKEND=x11
+            desktop/target/debug/egressio-evidence-desktop --results >captures/app.log 2>&1 &
+            pid=$!
+            trap "kill -KILL $pid 2>/dev/null || true" EXIT
+            window=""
+            for i in $(seq 1 25); do
+              kill -0 "$pid" || { cat captures/app.log; exit 1; }
+              window=$(timeout 2s xdotool search --onlyvisible --name "Egressio Evidence Inspector" | head -n1 || true)
+              [ -z "$window" ] || break
+              sleep 1
+            done
+            test -n "$window"
+            sleep 1
+            timeout 8s import -window "$window" captures/results.png
+            test -s captures/results.png
+          '
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: evidence-desktop-linux-capture
+          path: captures/

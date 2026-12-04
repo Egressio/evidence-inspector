@@ -1,0 +1,15 @@
+[package]
+name = "egressio-evidence-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+egressio-evidence = { path = ".." }
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+
+[lints.rust]
+unsafe_code = "forbid"
