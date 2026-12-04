@@ -1,4 +1,5 @@
-//! Development-only CSV input and untrusted evidence framing. No evidence verification or matching.
+//! Development-only CSV input, evidence framing and candidate signature verification.
+//! No production trust store, decryption or matching.
 pub mod csv_input;
 pub mod evidence_frame;
 pub mod canonical_json;
@@ -6,6 +7,8 @@ pub mod jws;
 pub mod manifest;
 pub mod revision_plan;
 pub mod payload;
+
+pub mod signature_verification;
 
 #[cfg(test)]
 mod synthetic_envelope_tests;

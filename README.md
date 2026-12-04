@@ -2,11 +2,11 @@
 
 Open-source, offline forensic tool for verifying encrypted incident evidence produced by Egressio and identifying exposed personal data without uploading customer records.
 
-**Development only — use synthetic data.** The current increments validate local CSV structure and provide untrusted binary evidence framing and canonical JSON/JWS validation. No evidence verification, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
+**Development only — use synthetic data.** The current increments validate local CSV structure, binary framing, canonical JSON/JWS and candidate certified signatures. No production trust store, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
 
 ## Run
 
-Rust 1.85 or newer. CI tests Rust 1.85.0 and stable on Windows, macOS and Linux. No runtime network access. Direct dependencies are Unix-only `nix` for file operations, `base64` and `serde_json` for untrusted format validation; no external runtime command is needed to validate a CSV.
+Rust 1.85 or newer. CI tests Rust 1.85.0 and stable on Windows, macOS and Linux. No runtime network access. Direct dependencies are Unix-only `nix` for file operations, `base64` and `serde_json` for format validation, and pinned candidate `ed25519-dalek`/`sha2` for signature and digest verification; no external runtime command is needed to validate a CSV.
 
 ```sh
 cargo test --locked
@@ -52,6 +52,10 @@ The provisional planner accepts at most 32 selected revisions of one artifact (a
 ### Independent interoperability fixtures
 
 See the [qualification checkpoint](docs/ei0-qualification-checkpoint.md) and [fixture instructions](fixtures/README.md). A synthetic full envelope and RFC 9180 sequence-zero known answer were independently checked with OpenSSL; the Rust unit-test-only pipeline checks structural compatibility and the public API integration test rejects the published fixture signers. No test trust root can be used via the production-format JWS parser; future authenticated trust import must also reject the published fixture key IDs. Crypto selection and secret-memory qualification are not complete. Python is optional fixture tooling, not an application runtime dependency.
+
+### Candidate signature verification (library only)
+
+`signature_verification::CandidateTrust` requires an independently authenticated root JWK, expected RFC 7638 thumbprint, root-signed baseline status and minimum sequence. It performs strict Ed25519 signature checks, canonical point/weak-key rejection, exact certificate purpose/issuer/tenant/site/validity, known revocation and expected artifact identity, and SHA-256 body digest/length checks. In-memory status advancement rejects rollback, conflicting revisions and removed revocations. The result identifies the exact status snapshot used; claimed issuance time is not an independent timestamp. Fixture roots and signers are rejected in the public path. Only exact tenant/site certificate grants are implemented pending joint schema review. No production root provisioning, persistence, release trust updates, HPKE or customer-data use. Candidate dependencies are pinned `ed25519-dalek` 2.2.0 and `sha2` 0.10.9; full dependency review remains open.
 
 Agree a versioned shared evidence/crypto/challenge/trust profile before implementing cryptography; share detector and hash compatibility code only after licence review. Then implement offline verification, bounded exact reconciliation, reports, CLI and native egui interface. Qualify signed Windows/macOS/Linux releases and offline behaviour. No claim of production readiness.
 
