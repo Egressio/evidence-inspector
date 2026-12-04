@@ -151,6 +151,11 @@ def main():
     assert m["recipient_kid"] == kid(f["recipient_jwk"])
     d = m["chunks"][0]
     assert d["binding"] == f["binding"] == f["payload"]["binding"]
+    assert f["binding"]["payload_schema"] == "records-v2"
+    for value_key in f["payload"]["keys"]:
+        assert set(value_key) == {"key_ref", "authority", "generation", "epoch", "site", "kind", "hash_version", "value_key"}
+        assert value_key["site"] == f["binding"]["site"]
+        assert len(un64(value_key["value_key"])) == 32
     aad, pt = canon(f["binding"]), canon(f["payload"])
     info = b"egressio-evidence-v1/chunk"
     body = un64(f["chunk_body_b64"])

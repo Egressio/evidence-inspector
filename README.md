@@ -47,7 +47,9 @@ The provisional planner accepts at most 32 selected revisions of one artifact (a
 
 ### Synthetic payload consistency (library only)
 
-`payload::validate_synthetic` checks proposed plaintext binding equality, field sets, key reference/epoch identity, record conflicts, observation intervals and canonical truncated IP prefixes across synthetic chunks of one artifact. It rejects differing plaintext or immutable descriptors for the same chunk sequence, and rejects epoch keys without a referenced record in their own payload (cross-chunk recovery from a legitimately referenced key remains allowed). It distinguishes missing keys declared in candidate coverage from undeclared omissions and local recovery; it does not authenticate coverage or count matches. No real plaintext should enter this development code: JSON and key buffers are not yet qualified for secret-memory handling, version registry and crypto verification remain open. No new dependency.
+The current draft payload schema is `records-v2` (outer evidence profile remains v1). The client expects only domain-bound derived `value_key` bytes; it does not accept parent epoch secrets, `records-v1` bindings or legacy `missing_epoch_key` coverage. The updated fixture uses synthetic keys only.
+
+`payload::validate_synthetic` checks proposed plaintext binding equality, field sets, full derived-key reference/domain identity (site, kind, hash version, authority, generation and epoch), record conflicts, observation intervals and canonical truncated IP prefixes across synthetic chunks of one artifact. It rejects differing plaintext or immutable descriptors for the same chunk sequence, and rejects derived value keys without a referenced record in their own payload (cross-chunk recovery from a legitimately referenced key remains allowed). It distinguishes missing keys declared in candidate coverage from undeclared omissions and local recovery; it does not authenticate coverage or count matches. No real plaintext should enter this development code: JSON and key buffers are not yet qualified for secret-memory handling, version registry and crypto verification remain open. No new dependency.
 
 ### Independent interoperability fixtures
 
@@ -63,7 +65,7 @@ Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. 
 
 ### EI-2 exact matching foundation (synthetic only)
 
-`demo_reconciliation::run_demo` executes a bounded exact-match index and streaming CSV scan on an embedded fictional dataset. It preserves row identity, deduplicates values within a row, retains outcome flags and synthetic scope provenance, checks mapping at the header and stops on consumer error/cancellation. The fixture-only SHA-256 adapter is explicitly not Egressio PII fingerprinting. No caller-supplied evidence or CSV can reach this demo; a shared licensed producer normalizer/hash adapter, authenticated payload handling and secret-memory qualification are required before real reconciliation.
+`demo_reconciliation::run_demo` executes a bounded exact-match index and streaming CSV scan on an embedded fictional dataset. It preserves row identity, deduplicates values within a row, retains outcome flags and synthetic scope provenance, checks mapping at the header and stops on consumer error/cancellation. The fixture-only SHA-256 adapter is explicitly not Egressio PII fingerprinting. No caller-supplied evidence or CSV can reach this demo; a reviewed minimal scalar normalizer and direct keyed BLAKE3 adapter, authenticated payload handling and secret-memory qualification are required before real reconciliation.
 
 ### EI-3 local reports (synthetic only)
 

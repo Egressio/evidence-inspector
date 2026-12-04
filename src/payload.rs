@@ -36,13 +36,20 @@ impl From<manifest::Error> for Error {
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 struct KeyIdentity {
+    // Tenant is fixed by the validated artifact identity for this entire run.
+    site: String,
+    kind: String,
+    hash_version: String,
     authority: String,
     generation: String,
     epoch: u32,
 }
 impl KeyIdentity {
-    fn parse(o: &manifest::Obj) -> Result<Self, Error> {
+    fn parse(o: &manifest::Obj, site: &str) -> Result<Self, Error> {
         Ok(Self {
+            site: site.to_owned(),
+            kind: manifest::one_of(&o["kind"], &["email", "phone", "iban", "card"])?,
+            hash_version: manifest::id(&o["hash_version"], false)?,
             authority: manifest::id(&o["authority"],false)?,
             generation: manifest::id(&o["generation"],false)?,
             epoch: u32::try_from(manifest::decimal(&o["epoch"],false)?).map_err(|_|Error::Schema)?,
@@ -52,15 +59,17 @@ impl KeyIdentity {
 struct Key {
     reference: String,
     identity: KeyIdentity,
-    secret: [u8;32],
+    value_key: [u8;32],
 }
 impl Key {
-    fn parse(v: &Value) -> Result<Self, Error> {
-        let o=manifest::object(v,&["key_ref","authority","generation","epoch","secret"])?;
+    fn parse(v: &Value, binding: &Binding) -> Result<Self, Error> {
+        let o=manifest::object(v,&["key_ref","authority","generation","epoch","site","kind","hash_version","value_key"])?;
+        let site = manifest::id(&o["site"], true)?;
+        if site != binding.identity().site() { return Err(Error::Binding); }
         Ok(Self {
             reference:manifest::id(&o["key_ref"],false)?,
-            identity:KeyIdentity::parse(o)?,
-            secret:manifest::fixed(&o["secret"])?,
+            identity:KeyIdentity::parse(o, &site)?,
+            value_key:manifest::fixed(&o["value_key"])?,
         })
     }
 }
@@ -87,10 +96,8 @@ fn prefix(v:&Value) -> Result<Option<String>,Error> {
 struct Record {
     reference:String,
     identity:KeyIdentity,
-    kind:String,
     detector:String,
     normalization:String,
-    hash:String,
     fingerprint:[u8;16],
     observed_ms:u64,
     outcome:String,
@@ -110,12 +117,10 @@ impl Record {
         if observed_ms<start || observed_ms>=end { return Err(Error::Binding); }
         Ok((manifest::id(&o["id"],false)?,Self{
             reference:manifest::id(&o["key_ref"],false)?,
-            identity:KeyIdentity::parse(o)?,
-            kind:manifest::one_of(&o["kind"],&["email","phone","iban","card"])?,
+            identity:KeyIdentity::parse(o, binding.identity().site())?,
             // Registry validation and normalisation parity are separate gates.
             detector:manifest::id(&o["detector_version"],false)?,
             normalization:manifest::id(&o["normalization_version"],false)?,
-            hash:manifest::id(&o["hash_version"],false)?,
             fingerprint:manifest::fixed(&o["fingerprint"])?,
             observed_ms,
             outcome:manifest::one_of(&o["outcome"],&["observed_only","forwarded","uncertain"])?,
@@ -155,7 +160,7 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
     if candidates.is_empty() || candidates.len()>2048 { return Err(Error::Limit); }
     let identity=candidates[0].manifest.identity();
     let mut refs:BTreeMap<String,KeyIdentity>=BTreeMap::new();
-    let mut secrets:BTreeMap<KeyIdentity,[u8;32]>=BTreeMap::new();
+    let mut value_keys:BTreeMap<KeyIdentity,[u8;32]>=BTreeMap::new();
     let mut keys_present:BTreeMap<String,KeyIdentity>=BTreeMap::new();
     let mut records:BTreeMap<String,RecordState>=BTreeMap::new();
     let mut total=0usize;
@@ -188,14 +193,14 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
         total=total.checked_add(rows.len()).ok_or(Error::Limit)?;
         if total>MAX_TOTAL_RECORDS { return Err(Error::Limit); }
         for k in keys {
-            let k=Key::parse(k)?;
+            let k=Key::parse(k, &binding)?;
             local_keys.insert(k.reference.clone());
             check_ref(&mut refs,&k.reference,&k.identity)?;
-            if let Some(old)=secrets.get(&k.identity) {
-                if old!=&k.secret { return Err(Error::SecretConflict); }
+            if let Some(old)=value_keys.get(&k.identity) {
+                if old!=&k.value_key { return Err(Error::SecretConflict); }
             } else {
-                if secrets.len()>=MAX_KEYS { return Err(Error::Limit); }
-                secrets.insert(k.identity.clone(),k.secret);
+                if value_keys.len()>=MAX_KEYS { return Err(Error::Limit); }
+                value_keys.insert(k.identity.clone(),k.value_key);
             }
             if !keys_present.contains_key(&k.reference) && keys_present.len()>=MAX_KEYS {
                 return Err(Error::Limit);
@@ -206,7 +211,7 @@ pub fn validate_synthetic(candidates:&[Candidate<'_>]) -> Result<SyntheticSummar
             let (id,r)=Record::parse(v,&binding)?;
             check_ref(&mut refs,&r.reference,&r.identity)?;
             referenced.insert(r.reference.clone());
-            let gap=c.manifest.declares_missing_key(&r.reference,r.observed_ms,&r.kind,&r.outcome);
+            let gap=c.manifest.declares_missing_key(&r.reference,r.observed_ms,&r.identity.kind,&r.outcome);
             if let Some(old)=records.get_mut(&id) {
                 if old.record!=r { return Err(Error::RecordConflict); }
                 old.all_occurrences_declare_gap &= gap;
@@ -260,11 +265,11 @@ mod tests {
         json!({"profile":"egressio-evidence-v1","tenant":"t1","site":"example.invalid",
             "incident":"i1","chain":"c1","artifact":"a1","capture":"c2","recipient_revision":"1",
             "recipient_kid":URL_SAFE_NO_PAD.encode([1;32]),"scope_id":"s1",
-            "sequence":seq.to_string(),"start_ms":"10","end_ms":"20","payload_schema":"records-v1"})
+            "sequence":seq.to_string(),"start_ms":"10","end_ms":"20","payload_schema":"records-v2"})
     }
     fn manifest(gap:bool)->UntrustedManifest {
         let coverage=if gap {json!([{"start_ms":"10","end_ms":"20","scope_id":"s1","kind":"email",
-            "outcome":"forwarded","state":"partial","reason":"missing_epoch_key","known_count":"1","key_ref":"k1"}])}
+            "outcome":"forwarded","state":"partial","reason":"missing_value_key","known_count":"1","key_ref":"k1"}])}
             else {json!([])};
         let chunks:Vec<_>=(1..=2).map(|seq|json!({"binding":binding(seq),"bytes":"49",
             "sha256":URL_SAFE_NO_PAD.encode([2;32]),"published_ms":"30","availability":"available"})).collect();
@@ -275,7 +280,7 @@ mod tests {
             "state":"final","coverage":coverage,"chunks":chunks});
         manifest::parse_untrusted(&crate::canonical_json::test_encode(&v)).unwrap()
     }
-    fn key()->Value {json!({"key_ref":"k1","authority":"a1","generation":"g1","epoch":"7","secret":URL_SAFE_NO_PAD.encode([3;32])})}
+    fn key()->Value {json!({"key_ref":"k1","authority":"a1","generation":"g1","epoch":"7","site":"example.invalid","kind":"email","hash_version":"test","value_key":URL_SAFE_NO_PAD.encode([3;32])})}
     fn record()->Value {json!({"id":"r1","key_ref":"k1","authority":"a1","generation":"g1","epoch":"7",
         "kind":"email","detector_version":"test","normalization_version":"test","hash_version":"test",
         "fingerprint":URL_SAFE_NO_PAD.encode([4;16]),"observed_ms":"15","outcome":"forwarded",
@@ -305,7 +310,7 @@ mod tests {
         let mut r=record();r["epoch"]=json!("8");
         let p=payload(1,json!([key()]),json!([r]));
         assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]),Err(Error::IdentityConflict));
-        let mut k=key();k["secret"]=json!(URL_SAFE_NO_PAD.encode([5;32]));
+        let mut k=key();k["value_key"]=json!(URL_SAFE_NO_PAD.encode([5;32]));
         let p=payload(1,json!([key(),k]),json!([record()]));
         assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]),Err(Error::SecretConflict));
     }
@@ -355,6 +360,52 @@ mod tests {
         assert_eq!(s.unique_records,2);
         assert_eq!(s.records_with_keys,2);
         assert_eq!(s.locally_recovered_key_records,2);
+    }
+
+    #[test]
+    fn legacy_parent_secret_and_cross_domain_references_fail() {
+        let m = manifest(true);
+        let mut old = key();
+        let fields = old.as_object_mut().unwrap();
+        let bytes = fields.remove("value_key").unwrap();
+        for field in ["site", "kind", "hash_version"] {
+            fields.remove(field);
+        }
+        fields.insert("secret".to_owned(), bytes);
+        let p = payload(1, json!([old]), json!([record()]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]), Err(Error::Schema));
+
+        let mut wrong_site = key();
+        wrong_site["site"] = json!("example.invalid:8443");
+        let p = payload(1, json!([wrong_site]), json!([record()]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]), Err(Error::Binding));
+        for (field, wrong) in [("kind","phone"), ("hash_version","other-hash")] {
+            let mut k = key();
+            k[field] = json!(wrong);
+            let p = payload(1, json!([k]), json!([record()]));
+            assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]), Err(Error::IdentityConflict));
+            let mut r = record();
+            r[field] = json!(wrong);
+            let a = payload(1, json!([]), json!([record()]));
+            let b = payload(2, json!([key()]), json!([r]));
+            assert_eq!(validate_synthetic(&[candidate(&m,1,&a),candidate(&m,2,&b)]), Err(Error::IdentityConflict));
+        }
+    }
+
+    #[test]
+    fn different_kinds_in_one_epoch_use_separate_derived_keys() {
+        let m = manifest(false);
+        let mut k2 = key();
+        k2["key_ref"] = json!("k2");
+        k2["kind"] = json!("phone");
+        k2["value_key"] = json!(URL_SAFE_NO_PAD.encode([5;32]));
+        let mut r2 = record();
+        r2["id"] = json!("r2");
+        r2["key_ref"] = json!("k2");
+        r2["kind"] = json!("phone");
+        let p = payload(1, json!([key(),k2]), json!([record(),r2]));
+        let result = validate_synthetic(&[candidate(&m,1,&p)]).unwrap();
+        assert_eq!(result.records_with_keys, 2);
     }
 
 }

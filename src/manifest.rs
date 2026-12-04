@@ -145,7 +145,7 @@ impl Binding {
             "end_ms","payload_schema",
         ])?;
         profile(&o["profile"], PROFILE)?;
-        profile(&o["payload_schema"], "records-v1")?;
+        profile(&o["payload_schema"], "records-v2")?;
         let start_ms = decimal(&o["start_ms"], false)?;
         let end_ms = decimal(&o["end_ms"], false)?;
         interval(start_ms, end_ms)?;
@@ -227,7 +227,8 @@ impl Coverage {
         // opaque bounded identifiers here; no reason authorizes matching.
         let reason = if o["reason"].is_null() { None } else { Some(id(&o["reason"], false)?) };
         let key_ref = if o["key_ref"].is_null() { None } else { Some(id(&o["key_ref"], false)?) };
-        if reason.as_deref() == Some("missing_epoch_key") && key_ref.is_none() {
+        if reason.as_deref() == Some("missing_epoch_key")
+            || (reason.as_deref() == Some("missing_value_key") && key_ref.is_none()) {
             return Err(Error::Coverage);
         }
         Ok(Self {
@@ -264,7 +265,7 @@ pub struct UntrustedManifest {
 impl UntrustedManifest {
     pub(crate) fn declares_missing_key(&self, key_ref: &str, observed_ms: u64, kind: &str, outcome: &str) -> bool {
         self.coverage.iter().any(|c| {
-            c.reason.as_deref() == Some("missing_epoch_key") && matches!(c.state.as_str(), "partial" | "lost" | "unknown")
+            c.reason.as_deref() == Some("missing_value_key") && matches!(c.state.as_str(), "partial" | "lost" | "unknown")
                 && c.key_ref.as_deref() == Some(key_ref) && c.start_ms <= observed_ms && observed_ms < c.end_ms
                 && c.kind.as_deref().is_none_or(|k| k == kind) && c.outcome.as_deref().is_none_or(|o| o == outcome)
         })
@@ -355,7 +356,7 @@ mod tests {
             "incident":"i1","chain":"c1","artifact":"a1","capture":"c2",
             "recipient_revision":"1","recipient_kid": URL_SAFE_NO_PAD.encode([1;32]),
             "scope_id":"s1","sequence":seq,"start_ms":"10","end_ms":"20",
-            "payload_schema":"records-v1"
+            "payload_schema":"records-v2"
         })
     }
     fn descriptor(seq: &str) -> Value {
@@ -422,10 +423,13 @@ mod tests {
     fn coverage_requires_consistent_scope_and_declared_missing_key_reference() {
         let mut m=manifest();
         m["coverage"]=json!([{"start_ms":"10","end_ms":"20","scope_id":"s1","kind":null,
-            "outcome":null,"state":"partial","reason":"missing_epoch_key","known_count":null,"key_ref":null}]);
+            "outcome":null,"state":"partial","reason":"missing_value_key","known_count":null,"key_ref":null}]);
         assert_eq!(kind(&m),Error::Coverage);
         m["coverage"][0]["key_ref"]=json!("k1");
         assert!(parse(&m).is_ok());
+        m["coverage"][0]["reason"]=json!("missing_epoch_key");
+        assert_eq!(kind(&m),Error::Coverage);
+        m["coverage"][0]["reason"]=json!("missing_value_key");
         m["coverage"][0]["scope_id"]=json!("s2");
         assert_eq!(kind(&m),Error::Coverage);
     }
@@ -441,6 +445,13 @@ mod tests {
         assert_eq!(kind(&m), Error::PublicationTime);
         m["issued_ms"] = json!("32");
         assert!(parse(&m).is_ok());
+    }
+
+    #[test]
+    fn legacy_payload_schema_is_not_accepted() {
+        let mut m = manifest();
+        m["chunks"][0]["binding"]["payload_schema"] = json!("records-v1");
+        assert_eq!(kind(&m), Error::Profile);
     }
 
 }
