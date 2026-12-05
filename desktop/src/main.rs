@@ -244,8 +244,8 @@ impl App {
             ui.label(self.tr("Le profil PII du proxy n'est pas encore intégré. L'exemple ne reproduit pas ses empreintes.",
                 "The shared proxy PII profile is not integrated. Demo fingerprints are not proxy-compatible."));
             #[cfg(feature="qualification-demo")]
-            ui.label(self.tr("Signature, HPKE et BLAKE3 réellement exécutés sur le profil fictif. Le profil pii-v1 reste à intégrer.",
-                "Actual signature, HPKE and BLAKE3 execution on the fictional profile. pii-v1 integration remains pending."));
+            ui.label(self.tr("Signature, X-Wing HPKE v2 et BLAKE3 réellement exécutés sur le profil fictif. Le normaliseur pii-v1 a été qualifié en privé ; sa distribution reste bloquée.",
+                "Actual signature, X-Wing HPKE v2 and BLAKE3 execution on fictional data. pii-v1 was privately qualified; public distribution remains gated."));
         });
         if let Some(work)=&self.work{
             let p=work.progress.load(Ordering::Relaxed) as f32/DEMO_ROWS as f32;
@@ -436,6 +436,8 @@ mod tests{
     #[test]
     fn frontend_result_adapter_keeps_row_and_outcome_semantics(){
         let run=run_demo(||false,|_|{}).ok().unwrap();
+        #[cfg(feature="qualification-demo")]
+        assert_eq!(run.artifacts()[0].metadata().identity.wire_profile(),egressio_evidence::wire_profile::WireProfile::XWingV2);
         let view=summary(&run).unwrap();
         assert_eq!((view.rows,view.matched,view.forwarded),(6,4,2));
         assert!(!view.fields.is_empty());

@@ -28,14 +28,14 @@ jobs:
           path: |
             desktop/target/debug/egressio-evidence-desktop
             desktop/target/debug/egressio-evidence-desktop.exe
-      - name: Native smoke capture
+      - name: Native hybrid qualification smoke capture
         if: runner.os == 'Linux'
         timeout-minutes: 2
         run: |
           mkdir -p captures
           timeout --kill-after=5s 45s xvfb-run -a bash -euc '
             export LIBGL_ALWAYS_SOFTWARE=1 WINIT_UNIX_BACKEND=x11
-            desktop/target/debug/egressio-evidence-desktop --results >captures/app.log 2>&1 &
+            desktop/target/qualification/debug/egressio-evidence-desktop --results >captures/app.log 2>&1 &
             pid=$!
             trap "kill -KILL $pid 2>/dev/null || true" EXIT
             window=""
@@ -53,5 +53,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'Linux'
         with:
-          name: evidence-desktop-linux-capture
+          name: evidence-desktop-hybrid-linux-capture
           path: captures/
