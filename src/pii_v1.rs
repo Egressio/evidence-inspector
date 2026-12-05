@@ -1,5 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Typed canonicalization only. No detector, registry or checksum validation.
-//! SPDX-License-Identifier: Apache-2.0
 //! Only the table-free canonicalizer from the reviewed private candidate.
 use zeroize::Zeroizing;
 
