@@ -1,0 +1,28 @@
+name: Generate hybrid frontend locks
+on:
+  push:
+    branches: [ci/ei36-hybrid-locks]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ei/hybrid-workflow-and-frontends
+      - run: test "$(git rev-parse HEAD)" = "56b48ba84e43d3aebf398822c4ef0b48916555b7"
+      - run: rustup toolchain install 1.98.1 --profile minimal
+      - run: |
+          cargo +1.98.1 metadata --manifest-path experiments/xwing/Cargo.toml --format-version 1 --features qualification-demo > /dev/null
+          cargo +1.98.1 metadata --manifest-path desktop/Cargo.toml --format-version 1 --features qualification-demo > /dev/null
+          cargo +1.98.1 metadata --manifest-path experiments/xwing/Cargo.toml --format-version 1 --locked --features qualification-demo > /dev/null
+          cargo +1.98.1 metadata --manifest-path desktop/Cargo.toml --format-version 1 --locked --features qualification-demo > /dev/null
+      - run: |
+          git add experiments/xwing/Cargo.lock desktop/Cargo.lock
+          test -z "$(git diff --cached --name-only | grep -vE '^(experiments/xwing/Cargo.lock|desktop/Cargo.lock)$' || true)"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Pin hybrid qualification frontend dependency graphs'
+          git push origin HEAD:refs/heads/ei/hybrid-workflow-and-frontends
+      - run: cargo +1.98.1 test --manifest-path experiments/xwing/Cargo.toml --locked --features qualification-demo
