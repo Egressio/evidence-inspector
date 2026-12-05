@@ -5,6 +5,7 @@
 //! digest, recipient and payload checks have all succeeded. No disk extraction,
 //! decompression, network or cryptography is performed here.
 
+use crate::wire_profile::WireProfile;
 use std::{
     fmt,
     io::{self, Read},
@@ -22,6 +23,8 @@ pub const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 // allocating a gigabyte. The public entry point always uses profile limits.
 #[derive(Clone, Copy)]
 struct Limits {
+    magic: &'static [u8;8],
+    min_body:u32,
     manifest: u32,
     certificate: u32,
     chunks: u32,
@@ -29,6 +32,8 @@ struct Limits {
     total: u64,
 }
 const PROFILE: Limits = Limits {
+    magic: MAGIC,
+    min_body:MIN_BODY_BYTES,
     manifest: MAX_MANIFEST_BYTES,
     certificate: MAX_CERTIFICATE_BYTES,
     chunks: MAX_CHUNKS,
@@ -123,6 +128,12 @@ pub fn read_untrusted<R: Read, V: FrameVisitor>(
     visitor: &mut V,
 ) -> Result<FrameSummary, FrameError> {
     parse(input, visitor, PROFILE)
+}
+
+/// Explicit hybrid framing. No auto-detection or retry with EGRESS01.
+pub fn read_hybrid_untrusted<R:Read,V:FrameVisitor>(input:R,visitor:&mut V)->Result<FrameSummary,FrameError>{
+    let wire=WireProfile::XWingV2;
+    parse(input,visitor,Limits{magic:wire.magic(),min_body:wire.min_body(),body:wire.max_body(),..PROFILE})
 }
 
 struct Reader<R> {
@@ -245,7 +256,7 @@ fn parse<R: Read, V: FrameVisitor>(
     let mut r = Reader { input, offset: 0, limits };
     let mut magic = [0; 8];
     r.exact(&mut magic)?;
-    if &magic != MAGIC {
+    if &magic != limits.magic {
         return Err(r.error(Kind::Magic));
     }
     let manifest = r.metadata(limits.manifest, Kind::ManifestLength)?;
@@ -256,7 +267,7 @@ fn parse<R: Read, V: FrameVisitor>(
     }
     // Even the smallest possible remaining frames must fit. This is not a
     // substitute for checking each declared actual body length below.
-    r.budget(u64::from(count) * (12 + u64::from(MIN_BODY_BYTES)))?;
+    r.budget(u64::from(count) * (12 + u64::from(limits.min_body)))?;
     visitor.header(UntrustedHeader {
         manifest_jws: &manifest,
         certificate_jws: &cert,
@@ -274,10 +285,10 @@ fn parse<R: Read, V: FrameVisitor>(
         }
         previous = sequence;
         let n = r.u32()?;
-        if n < MIN_BODY_BYTES || n > limits.body {
+        if n < limits.min_body || n > limits.body {
             return Err(r.error(Kind::BodyLength));
         }
-        let remaining = u64::from(count - i - 1) * (12 + u64::from(MIN_BODY_BYTES));
+        let remaining = u64::from(count - i - 1) * (12 + u64::from(limits.min_body));
         r.budget(u64::from(n) + remaining)?;
         let body = r.read_blob_into(n, &mut buffer)?;
         visitor.chunk(UntrustedChunk { sequence, body })

@@ -24,3 +24,5 @@ pub mod local_trust;
 pub mod candidate_matching;
 
 pub mod local_files;
+
+pub mod wire_profile;

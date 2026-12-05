@@ -19,6 +19,7 @@ pub enum Error {
     Plan(revision_plan::Error),
     Limit,
     MissingHeader,
+    WrongWireProfile,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -111,6 +112,15 @@ pub fn verify_selection<R: Read>(
     trust: &CandidateTrust,
     expected: &ExpectedArtifact<'_>,
 ) -> Result<Summary, Error> {
+    verify_for(inputs,trust,expected,crate::wire_profile::WireProfile::ClassicalDraft)
+}
+
+/// Explicit hybrid selection; uses only the v2 framing and trust profile.
+pub fn verify_hybrid_selection<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArtifact<'_>)->Result<Summary,Error>{
+    verify_for(inputs,trust,expected,crate::wire_profile::WireProfile::XWingV2)
+}
+fn verify_for<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArtifact<'_>,wire:crate::wire_profile::WireProfile)->Result<Summary,Error>{
+    if trust.wire_profile()!=wire{return Err(Error::WrongWireProfile);}
     if inputs.is_empty() { return Err(Error::Plan(revision_plan::Error::Empty)); }
     if inputs.len() > revision_plan::MAX_REVISIONS { return Err(Error::Limit); }
     let mut frames = Vec::with_capacity(inputs.len());
@@ -118,7 +128,10 @@ pub fn verify_selection<R: Read>(
     for input in inputs {
         let mut reader = BudgetReader { input, remaining, exceeded: false };
         let mut visitor = Visitor { trust, expected, manifest: None, sequences: Vec::new(), error: None };
-        let parsed = evidence_frame::read_untrusted(&mut reader, &mut visitor);
+        let parsed = match wire{
+            crate::wire_profile::WireProfile::ClassicalDraft=>evidence_frame::read_untrusted(&mut reader,&mut visitor),
+            crate::wire_profile::WireProfile::XWingV2=>evidence_frame::read_hybrid_untrusted(&mut reader,&mut visitor),
+        };
         if reader.exceeded { return Err(Error::Limit); }
         if let Some(error) = visitor.error { return Err(error); }
         parsed.map_err(|e| Error::Frame(e.kind))?;

@@ -5,7 +5,7 @@
 //! bundle may establish that trust. No production roots are installed, no
 //! persistent rollback protection, no decryption or reconciliation here.
 
-use crate::{canonical_json, jws, manifest};
+use crate::{canonical_json, jws, manifest,wire_profile::WireProfile};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::Value;
@@ -35,6 +35,7 @@ pub enum Error {
     UnexpectedChunk,
     BodyLength,
     BodyDigest,
+    WrongWireProfile,
 }
 
 impl From<jws::Error> for Error {
@@ -76,6 +77,7 @@ fn key_from_bytes(bytes: &[u8; 32]) -> Result<VerifyingKey, Error> {
 #[derive(Clone, Copy)]
 enum Mode {
     Candidate,
+    Hybrid,
     #[cfg(test)]
     Fixture,
 }
@@ -84,14 +86,19 @@ impl Mode {
     fn parse(self, wire: &[u8], kind: jws::ObjectKind) -> Result<jws::UntrustedJws<'_>, Error> {
         match self {
             Self::Candidate => Ok(jws::parse_untrusted(wire, kind)?),
+            Self::Hybrid => Ok(jws::parse_hybrid_untrusted(wire,kind)?),
             #[cfg(test)]
             Self::Fixture => Ok(jws::parse_fixture(wire, kind)?),
         }
     }
 
+    fn wire(self)->WireProfile{
+        match self{Self::Hybrid=>WireProfile::XWingV2,_=>WireProfile::ClassicalDraft}
+    }
+
     fn key_allowed(self, kid: &[u8; 32]) -> Result<(), Error> {
         match self {
-            Self::Candidate => Ok(jws::reject_public_fixture_key(kid)?),
+            Self::Candidate | Self::Hybrid => Ok(jws::reject_public_fixture_key(kid)?),
             #[cfg(test)]
             Self::Fixture => Ok(()),
         }
@@ -222,6 +229,11 @@ impl CandidateTrust {
         Self::new(root_jwk, expected_kid, baseline_status, minimum_sequence, Mode::Candidate)
     }
 
+    /// Explicit hybrid-only trust namespace; no classical fallback.
+    pub fn from_independent_hybrid_root(root_jwk:&[u8],expected_kid:&[u8;32],baseline_status:&[u8],minimum_sequence:u64)->Result<Self,Error>{
+        Self::new(root_jwk,expected_kid,baseline_status,minimum_sequence,Mode::Hybrid)
+    }
+    pub fn wire_profile(&self)->WireProfile{self.mode.wire()}
     fn new(
         root_jwk: &[u8],
         expected_kid: &[u8; 32],
@@ -295,6 +307,18 @@ impl CandidateTrust {
         &self, certificate: &[u8], wire: &[u8], expected: &ExpectedEnrollment<'_>,
         now_ms: u64,
     ) -> Result<CheckedChallenge, Error> {
+        if self.wire_profile()!=WireProfile::ClassicalDraft{return Err(Error::WrongWireProfile);}
+        self.verify_challenge_for(certificate,wire,expected,now_ms)
+    }
+
+    pub fn verify_hybrid_challenge(&self,certificate:&[u8],wire:&[u8],expected:&ExpectedEnrollment<'_>,now_ms:u64)
+        ->Result<CheckedChallenge<1120>,Error>{
+        if self.wire_profile()!=WireProfile::XWingV2{return Err(Error::WrongWireProfile);}
+        self.verify_challenge_for(certificate,wire,expected,now_ms)
+    }
+    fn verify_challenge_for<const N:usize>(
+        &self,certificate:&[u8],wire:&[u8],expected:&ExpectedEnrollment<'_>,now_ms:u64,
+    )->Result<CheckedChallenge<N>,Error>{
         let cert = self.mode.parse(certificate, jws::ObjectKind::Signer)?;
         self.root.verify(&cert)?;
         let value: Value = serde_json::from_slice(cert.payload()).map_err(|_| Error::Schema)?;
@@ -333,7 +357,7 @@ impl CandidateTrust {
         let kid: [u8;32] = manifest::fixed(&o["recipient_kid"])?;
         if tenant != expected.tenant || enrollment != expected.enrollment_id
             || &kid != expected.recipient_kid { return Err(Error::ExpectedArtifact); }
-        let enc: [u8;32] = manifest::fixed(&o["enc"])?;
+        let enc: [u8;N] = manifest::fixed(&o["enc"])?;
         let ciphertext: [u8;48] = manifest::fixed(&o["ciphertext"])?;
         let object = v.as_object_mut().ok_or(Error::Schema)?;
         object.remove("enc");
@@ -379,7 +403,7 @@ impl CandidateTrust {
 
         let signed = self.mode.parse(wire, jws::ObjectKind::Manifest)?;
         signer.verify(&signed)?;
-        let manifest = manifest::parse_untrusted(signed.payload()).map_err(Error::Manifest)?;
+        let manifest = manifest::parse_for(signed.payload(),self.wire_profile()).map_err(Error::Manifest)?;
         if manifest.issuer() != issuer { return Err(Error::Issuer); }
         if manifest.identity().tenant() != tenant || manifest.identity().site() != site {
             return Err(Error::Scope);
@@ -410,21 +434,21 @@ pub struct ExpectedEnrollment<'a> {
 
 /// Authenticated challenge, not an activation or replay-prevention receipt.
 /// Replay and actual expiry are enforced by the server.
-pub struct CheckedChallenge {
+pub struct CheckedChallenge<const N:usize=32> {
     tenant: String,
     enrollment: String,
     challenge: String,
     kid: [u8;32],
-    enc: [u8;32],
+    enc: [u8;N],
     ciphertext: [u8;48],
     aad: Vec<u8>,
 }
-impl CheckedChallenge {
+impl<const N:usize> CheckedChallenge<N> {
     pub fn tenant(&self) -> &str { &self.tenant }
     pub fn enrollment_id(&self) -> &str { &self.enrollment }
     pub fn challenge_id(&self) -> &str { &self.challenge }
     pub fn recipient_kid(&self) -> &[u8;32] { &self.kid }
-    pub fn enc(&self) -> &[u8;32] { &self.enc }
+    pub fn enc(&self) -> &[u8;N] { &self.enc }
     pub fn ciphertext(&self) -> &[u8;48] { &self.ciphertext }
     pub fn aad(&self) -> &[u8] { &self.aad }
 }

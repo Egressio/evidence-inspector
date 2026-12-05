@@ -1,7 +1,7 @@
 //! Candidate local status persistence for one independently authorized root.
 //! No root bootstrap from evidence, no automatic fallback to an older status.
 //! A privileged local rollback or removal of state is outside the threat model.
-use crate::{demo_reports, signature_verification::{self, CandidateTrust}};
+use crate::{demo_reports, signature_verification::{self, CandidateTrust},wire_profile::WireProfile};
 use std::{fs::{self, OpenOptions}, io::Read, path::{Path, PathBuf}};
 
 const MAX_STATUS: usize = 4 * 1024 * 1024;
@@ -48,6 +48,13 @@ fn read_status(path: &Path) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+fn new_trust(root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64,wire:WireProfile)->Result<CandidateTrust,Error>{
+    match wire{
+        WireProfile::ClassicalDraft=>CandidateTrust::from_independent_root(root,kid,baseline,floor),
+        WireProfile::XWingV2=>CandidateTrust::from_independent_hybrid_root(root,kid,baseline,floor),
+    }.map_err(Error::Trust)
+}
+
 /// Own the independently supplied baseline and a validated monotonic status.
 /// No caller may mutate the trust without the persistent update path.
 pub struct LocalTrust {
@@ -63,7 +70,13 @@ impl LocalTrust {
     /// overwrite existing state. The independent root and signed baseline
     /// must come from an authenticated release, not a bundle.
     pub fn initialize(dir: &Path, root: &[u8], kid: &[u8;32], baseline: &[u8], floor: u64) -> Result<Self,Error> {
-        let trust=CandidateTrust::from_independent_root(root,kid,baseline,floor).map_err(Error::Trust)?;
+        Self::initialize_for(dir,root,kid,baseline,floor,WireProfile::ClassicalDraft)
+    }
+    pub fn initialize_hybrid(dir:&Path,root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64)->Result<Self,Error>{
+        Self::initialize_for(dir,root,kid,baseline,floor,WireProfile::XWingV2)
+    }
+    fn initialize_for(dir:&Path,root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64,wire:WireProfile)->Result<Self,Error>{
+        let trust=new_trust(root,kid,baseline,floor,wire)?;
         if baseline.len()>MAX_STATUS {return Err(Error::Limit);}
         let mut builder=fs::DirBuilder::new();
         #[cfg(unix)] {use std::os::unix::fs::DirBuilderExt; builder.mode(0o700);}
@@ -81,8 +94,14 @@ impl LocalTrust {
     /// closed. The new independently authenticated release baseline is
     /// checked after replay so upgrades cannot un-revoke a signer.
     pub fn open(dir:&Path,root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64)->Result<Self,Error>{
+        Self::open_for(dir,root,kid,baseline,floor,WireProfile::ClassicalDraft)
+    }
+    pub fn open_hybrid(dir:&Path,root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64)->Result<Self,Error>{
+        Self::open_for(dir,root,kid,baseline,floor,WireProfile::XWingV2)
+    }
+    fn open_for(dir:&Path,root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64,wire_profile:WireProfile)->Result<Self,Error>{
         let guard=lock(dir)?;
-        let release=CandidateTrust::from_independent_root(root,kid,baseline,floor).map_err(Error::Trust)?;
+        let release=new_trust(root,kid,baseline,floor,wire_profile)?;
         let mut paths=Vec::new();
         for entry in fs::read_dir(dir).map_err(|_| Error::Io)?{
             let entry=entry.map_err(|_| Error::Io)?;
@@ -107,7 +126,7 @@ impl LocalTrust {
                 t.advance_status(&wire).map_err(Error::Trust)?;
                 if t.status_sequence()!=*seq{return Err(Error::InvalidEntry);}
             }else{
-                let t=CandidateTrust::from_independent_root(root,kid,&wire,*seq).map_err(Error::Trust)?;
+                let t=new_trust(root,kid,&wire,*seq,wire_profile)?;
                 if t.status_sequence()!=*seq{return Err(Error::InvalidEntry);}
                 trust=Some(t);
             }

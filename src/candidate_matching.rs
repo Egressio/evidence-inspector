@@ -196,11 +196,12 @@ impl CandidateSelection {
     pub fn new(indices:Vec<CandidateIndex>)->Result<Self,Error>{
         if indices.is_empty() || indices.len()>MAX_ARTIFACTS{return Err(Error::Selection);}
         let tenant=indices[0].identity.tenant().to_owned();
+        let wire=indices[0].identity.wire_profile();
         let mut artifacts:Vec<ArtifactSummary>=Vec::new();
         let mut data=IndexData{keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new()};
         let mut total=0usize;
         for index in indices {
-            if index.identity.tenant()!=tenant || artifacts.iter().any(|a|a.identity.artifact()==index.identity.artifact()){
+            if index.identity.tenant()!=tenant || index.identity.wire_profile()!=wire || artifacts.iter().any(|a|a.identity.artifact()==index.identity.artifact()){
                 return Err(Error::Selection);
             }
             total=total.checked_add(index.coverage.unique_records).ok_or(Error::Limit)?;

@@ -242,7 +242,7 @@ pub(crate) fn validate_for_index(candidates:&[Candidate<'_>]) -> Result<Validate
         canonical_json::validate_object(c.plaintext).map_err(|_|Error::Canonical)?;
         let value=WipingValue(serde_json::from_slice(c.plaintext).map_err(|_|Error::Canonical)?);
         let o=manifest::object(&value.0,&["binding","keys","records"])?;
-        let binding=Binding::parse(&o["binding"])?;
+        let binding=Binding::parse_for(&o["binding"],descriptor.binding().identity().wire_profile())?;
         if &binding!=descriptor.binding() { return Err(Error::Binding); }
         let keys=o["keys"].as_array().ok_or(Error::Schema)?;
         let rows=o["records"].as_array().ok_or(Error::Schema)?;

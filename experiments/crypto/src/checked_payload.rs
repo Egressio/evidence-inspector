@@ -26,6 +26,7 @@ pub enum Error {
     ConflictingBody,
     NoPresent,
     Cancelled,
+    WrongWireProfile,
     Crypto(recipient::Error),
     Payload(payload::Error),
     Matching(egressio_evidence::candidate_matching::Error),
@@ -145,6 +146,7 @@ fn with_payloads<T>(
     mut cancelled:impl FnMut()->bool,
     consume:impl FnOnce(&[payload::Candidate<'_>],ArtifactMetadata)->Result<T,Error>,
 )->Result<T,Error>{
+    if trust.wire_profile()!=egressio_evidence::wire_profile::WireProfile::ClassicalDraft{return Err(Error::WrongWireProfile);}
     if cancelled(){return Err(Error::Cancelled);}
     if inputs.is_empty() { return Err(Error::Empty); }
     if inputs.len() > revision_plan::MAX_REVISIONS { return Err(Error::Limit); }

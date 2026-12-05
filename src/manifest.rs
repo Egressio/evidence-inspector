@@ -1,10 +1,11 @@
 //! Structural v1 manifest schema and immutable descriptor validation.
 //! Every value in this module is untrusted. A structurally valid manifest
 //! is not a signed/authorized manifest and cannot authorize decryption.
-use crate::{canonical_json, evidence_frame, jws};
+use crate::{canonical_json, evidence_frame, jws,wire_profile::WireProfile};
 use serde_json::{Map, Value};
 use std::fmt;
 
+#[cfg(test)]
 pub(crate) const PROFILE: &str = "egressio-evidence-v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +92,7 @@ pub(crate) fn interval(start: u64, end: u64) -> Result<(), Error> {
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct ArtifactIdentity {
+    wire: WireProfile,
     tenant: String,
     site: String,
     incident: String,
@@ -102,8 +104,9 @@ pub struct ArtifactIdentity {
     scope_id: String,
 }
 impl ArtifactIdentity {
-    fn parse(o: &Obj) -> Result<Self, Error> {
+    fn parse(o: &Obj,wire:WireProfile) -> Result<Self, Error> {
         Ok(Self {
+            wire,
             tenant: id(&o["tenant"], false)?,
             site: id(&o["site"], true)?,
             incident: id(&o["incident"], false)?,
@@ -115,6 +118,7 @@ impl ArtifactIdentity {
             scope_id: id(&o["scope_id"], false)?,
         })
     }
+    pub fn wire_profile(&self)->WireProfile{self.wire}
     pub fn tenant(&self) -> &str { &self.tenant }
     pub fn site(&self) -> &str { &self.site }
     pub fn incident(&self) -> &str { &self.incident }
@@ -138,13 +142,13 @@ pub struct Binding {
     aad: Vec<u8>,
 }
 impl Binding {
-    pub(crate) fn parse(v: &Value) -> Result<Self, Error> {
+    pub(crate) fn parse_for(v: &Value,wire:WireProfile) -> Result<Self, Error> {
         let o = object(v, &[
             "profile","tenant","site","incident","chain","artifact","capture",
             "recipient_revision","recipient_kid","sequence","scope_id","start_ms",
             "end_ms","payload_schema",
         ])?;
-        profile(&o["profile"], PROFILE)?;
+        profile(&o["profile"], wire.name())?;
         profile(&o["payload_schema"], "records-v2")?;
         let start_ms = decimal(&o["start_ms"], false)?;
         let end_ms = decimal(&o["end_ms"], false)?;
@@ -152,7 +156,7 @@ impl Binding {
         let aad = serde_json::to_vec(v).map_err(|_| Error::Binding)?;
         canonical_json::validate_object(&aad).map_err(|_| Error::Canonical)?;
         Ok(Self {
-            identity: ArtifactIdentity::parse(o)?,
+            identity: ArtifactIdentity::parse(o,wire)?,
             sequence: decimal(&o["sequence"], true)?,
             start_ms, end_ms, aad,
         })
@@ -174,10 +178,10 @@ pub struct Descriptor {
     availability: Availability,
 }
 impl Descriptor {
-    fn parse(v: &Value) -> Result<Self, Error> {
+    fn parse(v: &Value,wire:WireProfile) -> Result<Self, Error> {
         let o = object(v, &["binding","bytes","sha256","published_ms","availability"])?;
         let bytes = u32::try_from(decimal(&o["bytes"], true)?).map_err(|_| Error::Bytes)?;
-        if !(evidence_frame::MIN_BODY_BYTES..=evidence_frame::MAX_BODY_BYTES).contains(&bytes) {
+        if !(wire.min_body()..=wire.max_body()).contains(&bytes) {
             return Err(Error::Bytes);
         }
         let availability = match string(&o["availability"])? {
@@ -187,7 +191,7 @@ impl Descriptor {
             _ => return Err(Error::Enum),
         };
         Ok(Self {
-            binding: Binding::parse(&o["binding"])?,
+            binding: Binding::parse_for(&o["binding"],wire)?,
             bytes,
             digest: fixed(&o["sha256"])?,
             published_ms: decimal(&o["published_ms"], false)?,
@@ -296,6 +300,12 @@ impl UntrustedManifest {
 /// Validate a decoded canonical manifest payload. Not an authentication
 /// function. The caller still needs the exact JWS and a certified signer.
 pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
+    parse_for(payload,WireProfile::ClassicalDraft)
+}
+pub fn parse_hybrid_untrusted(payload:&[u8])->Result<UntrustedManifest,Error>{
+    parse_for(payload,WireProfile::XWingV2)
+}
+pub(crate) fn parse_for(payload:&[u8],wire:WireProfile)->Result<UntrustedManifest,Error>{
     if payload.len() > evidence_frame::MAX_MANIFEST_BYTES as usize { return Err(Error::Limit); }
     canonical_json::validate_object(payload).map_err(|_| Error::Canonical)?;
     let root: Value = serde_json::from_slice(payload).map_err(|_| Error::Object)?;
@@ -304,8 +314,8 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
         "capture","recipient_revision","recipient_kid","revision","scope_id",
         "scope_label","observation_start_ms","observation_end_ms","state","coverage","chunks",
     ])?;
-    profile(&o["profile"], PROFILE)?;
-    let identity = ArtifactIdentity::parse(o)?;
+    profile(&o["profile"], wire.name())?;
+    let identity = ArtifactIdentity::parse(o,wire)?;
     let revision = decimal(&o["revision"], true)?;
     let issued_ms = decimal(&o["issued_ms"], false)?;
     let issuer = id(&o["issuer"], false)?;
@@ -337,7 +347,7 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
     descriptors.try_reserve_exact(chunks.len()).map_err(|_| Error::Limit)?;
     let mut previous = 0;
     for v in chunks {
-        let d = Descriptor::parse(v)?;
+        let d = Descriptor::parse(v,wire)?;
         if d.published_ms > issued_ms { return Err(Error::PublicationTime); }
         if d.binding.identity != identity || d.binding.start_ms < start
             || end.is_some_and(|e| d.binding.end_ms > e) {
