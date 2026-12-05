@@ -14,7 +14,7 @@ const EXACT_MATCH_LIMITS:[&str;6]=[
     "Phone: no conversion between national, +international and 00 forms.",
     "Email: local-part case is preserved; only domain case is normalized.",
     "No whitespace trimming or guessed repair; non-matches do not exclude exposure.",
-    "The proxy pii-v1 detector uses fixed, non-exhaustive card and IBAN formats; other formats may be missed.",
+    "Proxy pii-v1 detector: fixed, non-exhaustive card and IBAN formats; others may be missed.",
     "Invalid fields means unnormalizable cells, not failed bank, phone or card validation.",
 ];
 const LIMITATION:&str="Candidate build, not a production incident report. No online trust or independent signing timestamp. Non-matches do not establish absence of exposure. Rows are not people.";
@@ -114,6 +114,10 @@ fn csv(run:&RunResult)->Result<Vec<u8>,Error>{
     }
     Ok(out.0)
 }
+fn pdf_line_supported(line:&str)->bool{
+    line.len()<=100 && line.is_ascii() && !line.contains(['(',')','\\'])
+}
+
 fn pdf(run:&RunResult)->Result<Vec<u8>,Error>{
     // One summary page plus one fixed-text page for each selected artifact.
     // No arbitrary identifiers or PII in PDF strings; JSON holds the
@@ -159,7 +163,7 @@ fn pdf(run:&RunResult)->Result<Vec<u8>,Error>{
     for (i,page) in pages.into_iter().enumerate(){
         let mut stream="BT /F1 20 Tf 48 780 Td (Egressio Evidence Inspector) Tj /F1 11 Tf".to_owned();
         for line in page{
-            if line.len()>100||!line.is_ascii()||line.contains(['(',')','\\']){return Err(Error::Encode);}
+            if !pdf_line_supported(&line){return Err(Error::Encode);}
             stream.push_str(&format!("\n0 -25 Td ({line}) Tj"));
         }
         stream.push_str("\nET\n");
@@ -182,4 +186,20 @@ pub fn write_new(run:&RunResult,format:Format,target:&Path)->Result<Durability,E
     if target.extension().and_then(|s|s.to_str())!=Some(format.extension()){return Err(Error::Target);}
     let bytes=render(run,format)?;
     demo_reports::write_new_bytes(&bytes,target).map_err(Error::Publish)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_match_limitations_fit_pdf_line_constraints(){
+        for line in EXACT_MATCH_LIMITS {
+            assert!(pdf_line_supported(line),"PDF-incompatible limitation: {line}");
+        }
+        assert!(pdf_line_supported(&"a".repeat(100)));
+        assert!(!pdf_line_supported(&"a".repeat(101)));
+        for line in ["é","(",")","\\"]{
+            assert!(!pdf_line_supported(line));
+        }
+    }
 }
