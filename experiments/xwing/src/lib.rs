@@ -389,3 +389,6 @@ mod tests {
         assert!(Recipient::parse_plaintext(legacy.as_bytes(),"test-tenant").is_err());
     }
 }
+
+#[cfg(test)]
+mod authenticated_tests;
