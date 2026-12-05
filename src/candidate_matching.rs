@@ -501,4 +501,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hybrid_pii_registry_reaches_index_and_matching(){
+        let f:Value=serde_json::from_str(include_str!("../fixtures/synthetic-envelope-v1.json")).unwrap();
+        let decoded=URL_SAFE_NO_PAD.decode(f["manifest_jws"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap();
+        let mut m:Value=serde_json::from_slice(&decoded).unwrap();
+        let mut p=f["payload"].clone();
+        m["profile"]=json!("egressio-evidence-v2");
+        p["binding"]["profile"]=json!("egressio-evidence-v2");
+        m["chunks"][0]["binding"]=p["binding"].clone();
+        m["chunks"][0]["bytes"]=json!("1200");
+        let m=manifest::parse_hybrid_untrusted(&canonical_json::test_encode(&m)).unwrap();
+        p["keys"][0]["hash_version"]=json!(PII_V1_HASH);
+        p["records"][0]["hash_version"]=json!(PII_V1_HASH);
+        p["records"][0]["detector_version"]=json!(PII_V1);
+        p["records"][0]["normalization_version"]=json!(PII_V1);
+        let key:[u8;32]=URL_SAFE_NO_PAD.decode(p["keys"][0]["value_key"].as_str().unwrap()).unwrap().try_into().unwrap();
+        p["records"][0]["fingerprint"]=json!(URL_SAFE_NO_PAD.encode(&blake3::keyed_hash(&key,b"demo-alice").as_bytes()[..16]));
+        let p=canonical_json::test_encode(&p);
+        let result=prepare_structural_candidate(&[payload::Candidate{manifest:&m,sequence:1,plaintext:&p}]);
+        if !cfg!(feature="qualification-pii-v1"){
+            assert!(matches!(result,Err(Error::Profile)));
+            return;
+        }
+        // Deliberately fictional adapter, not an implementation of pii-v1.
+        struct WiringOnly;
+        impl Normalizer for WiringOnly{
+            fn supports(&self,p:Profile<'_>)->bool{is_pii_v1(p)}
+            fn normalize(&self,p:Profile<'_>,cell:&str,out:&mut[u8;MAX_CANONICAL])->Result<usize,InvalidCell>{
+                if !self.supports(p){return Err(InvalidCell);}
+                FixtureNormalizer.normalize(p,cell,out)
+            }
+        }
+        let index=result.unwrap();
+        let mapping=[Mapping{column:0,kind:Kind::Email}];
+        let report=index.reconcile(b"email\ndemo-alice\ndemo-bob\n".as_slice(),Delimiter::Comma,&mapping,&WiringOnly,||false,|_|{}).unwrap();
+        assert_eq!(report.rows(),2);
+        assert_eq!(report.matches().len(),1);
+        assert_eq!(report.matches()[0].row,1);
+        assert!(matches!(index.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&mapping,&FixtureNormalizer,||false,|_|{}),Err(Error::Profile)));
+    }
+
 }
