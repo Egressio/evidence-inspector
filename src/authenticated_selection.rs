@@ -7,6 +7,7 @@ use crate::{
     signature_verification::{self, CandidateTrust, ExpectedArtifact, SignatureCheckedManifest},
 };
 use std::{fmt, io::Read};
+use sha2::{Digest,Sha256};
 
 /// Development selection budget in addition to each frame's individual cap.
 /// Qualification may adjust it; never silently truncate a selection.
@@ -67,6 +68,7 @@ struct BudgetReader<R> {
     input: R,
     remaining: u64,
     exceeded: bool,
+    digest: Sha256,
 }
 impl<R: Read> Read for BudgetReader<R> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
@@ -82,6 +84,7 @@ impl<R: Read> Read for BudgetReader<R> {
         let n = self.input.read(&mut out[..limit])?;
         if n > limit { return Err(std::io::ErrorKind::InvalidData.into()); }
         self.remaining -= n as u64;
+        self.digest.update(&out[..n]);
         Ok(n)
     }
 }
@@ -98,6 +101,9 @@ pub struct Summary {
     pub historical_chunks: usize,
     pub unavailable_chunks: usize,
     pub encoded_bytes: u64,
+    /// SHA-256 of each exact verified frame in input order. Identification
+    /// only; later private-key operations must reverify the selected bytes.
+    pub frame_sha256: Vec<[u8;32]>,
     pub root_kid: [u8; 32],
     pub status_sequence: u64,
     pub status_issued_ms: u64,
@@ -130,8 +136,9 @@ fn verify_for<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArti
     if inputs.len() > revision_plan::MAX_REVISIONS { return Err(Error::Limit); }
     let mut frames = Vec::with_capacity(inputs.len());
     let mut remaining = budget;
+    let mut frame_sha256=Vec::with_capacity(inputs.len());
     for input in inputs {
-        let mut reader = BudgetReader { input, remaining, exceeded: false };
+        let mut reader = BudgetReader { input, remaining, exceeded: false,digest:Sha256::new() };
         let mut visitor = Visitor { trust, expected, manifest: None, sequences: Vec::new(), error: None };
         let parsed = match wire{
             crate::wire_profile::WireProfile::ClassicalDraft=>evidence_frame::read_untrusted(&mut reader,&mut visitor),
@@ -141,6 +148,7 @@ fn verify_for<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArti
         if let Some(error) = visitor.error { return Err(error); }
         parsed.map_err(|e| Error::Frame(e.kind))?;
         remaining = reader.remaining;
+        frame_sha256.push(reader.digest.finalize().into());
         frames.push(CheckedFrame {
             manifest: visitor.manifest.ok_or(Error::MissingHeader)?,
             sequences: visitor.sequences,
@@ -157,6 +165,7 @@ fn verify_for<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArti
         historical_chunks: 0,
         unavailable_chunks: 0,
         encoded_bytes: budget - remaining,
+        frame_sha256,
         root_kid: *trust.root_kid(),
         status_sequence: trust.status_sequence(),
         status_issued_ms: trust.status_issued_ms(),
@@ -176,12 +185,12 @@ mod tests {
     use super::*;
     #[test]
     fn aggregate_reader_probes_exact_eof_and_rejects_one_more_byte() {
-        let mut exact = BudgetReader { input: &b"abc"[..], remaining: 3, exceeded: false };
+        let mut exact = BudgetReader { input: &b"abc"[..], remaining: 3, exceeded: false,digest:Sha256::new() };
         let mut output = Vec::new();
         exact.read_to_end(&mut output).unwrap();
         assert_eq!(output, b"abc");
         assert!(!exact.exceeded);
-        let mut large = BudgetReader { input: &b"abcd"[..], remaining: 3, exceeded: false };
+        let mut large = BudgetReader { input: &b"abcd"[..], remaining: 3, exceeded: false,digest:Sha256::new() };
         output.clear();
         assert!(large.read_to_end(&mut output).is_err());
         assert_eq!(output, b"abc");

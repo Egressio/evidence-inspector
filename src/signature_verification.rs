@@ -671,6 +671,7 @@ mod tests {
         let later = framed(&later_wire, cert, None);
         let result = verify_selection(vec![later.as_slice(), old.as_slice()], &t, &wanted).unwrap();
         assert_eq!(result.selected_revisions, vec![revision, revision + 1]);
+        assert_eq!(result.frame_sha256,vec![digest(&later),digest(&old)]);
         assert_eq!(result.historical_chunks, 1);
         assert_eq!(result.present_chunks, 0);
         assert_eq!(result.unavailable_chunks, 0);

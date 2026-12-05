@@ -99,7 +99,8 @@ impl FrameVisitor for Visitor<'_, '_> {
 /// than the wire cap. Every frame and exact EOF, signature and digest is
 /// checked using ONE independent trust snapshot before any private-key
 /// operation. Real imports remain disabled; no untrusted raw decrypt API.
-pub fn validate_candidate(
+#[cfg(test)]
+pub(crate) fn validate_candidate(
     inputs: &[&[u8]],
     trust: &CandidateTrust,
     expected: &ExpectedArtifact<'_>,

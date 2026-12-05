@@ -402,6 +402,16 @@ mod tests {
         let mut rebound=manifest.clone();rebound["chunks"][0]["binding"]["start_ms"]=json!("11");
         let rebound=frame(&sign(&rebound,&signer,"egressio-evidence-manifest-v1"),&body);
         assert_eq!(validate_candidate(&[&rebound],&trust,&expected,&recipient),Err(CheckedError::Crypto(Error::Decrypt)));
+        assert_eq!(validate_candidate(&[&valid;33],&trust,&expected,&recipient),Err(CheckedError::Limit));
+        let oversized=vec![0u8;2*1024*1024+1];
+        assert_eq!(validate_candidate(&[oversized.as_slice();32],&trust,&expected,&recipient),Err(CheckedError::Limit));
+        let other=Recipient::generate("test-tenant").unwrap();
+        let mut wrong_kid=manifest.clone();
+        let other_kid=URL_SAFE_NO_PAD.encode(other.kid());
+        wrong_kid["recipient_kid"]=json!(other_kid);
+        wrong_kid["chunks"][0]["binding"]["recipient_kid"]=json!(other_kid);
+        let wrong_frame=frame(&sign(&wrong_kid,&signer,"egressio-evidence-manifest-v1"),&body);
+        assert_eq!(validate_candidate(&[&wrong_frame],&trust,&expected,&recipient),Err(CheckedError::Authentication(AuthError::ExpectedArtifact)));
         let got = validate_candidate(&[&valid],&trust,&expected,&recipient).unwrap();
         assert_eq!(got.unique_records,1);
         assert_eq!(got.records_with_keys,1);
@@ -440,6 +450,31 @@ mod tests {
                 capture:expected.capture,scope_id:expected.scope_id,recipient_revision:expected.recipient_revision,recipient_kid:expected.recipient_kid}};
             let run=workflow::reconcile(&[artifact],b"email\ndemo-alice\ndemo-other\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&TestAdapter,||false,|_|{}).unwrap();
             assert_eq!(run.report().unwrap().matches().len(),1);
+            // Exercise the real public file entry point, including its
+            // actual minimum scrypt work factor; all inputs are fictional.
+            {
+                use crate::file_workflow::{self,FileArtifact};
+                let dir=std::env::temp_dir().join(format!("ei-file-flow-{}-{}",std::process::id(),
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+                std::fs::create_dir(&dir).unwrap();
+                let proof=dir.join("proof.egress");let key_file=dir.join("recipient.age");let csv_file=dir.join("input.csv");
+                std::fs::write(&proof,&full).unwrap();
+                std::fs::write(&csv_file,b"email\ndemo-alice\ndemo-other\n").unwrap();
+                let frames=[proof];
+                let input=||FileArtifact{frames:&frames,key_file:&key_file,passphrase:pass(),trust:&trust,expected};
+                let mapping=[Mapping{column:0,kind:Kind::Email}];
+                assert!(matches!(file_workflow::reconcile_files(vec![input()],&dir.join("missing.csv"),
+                    Delimiter::Comma,&mapping,&TestAdapter,||false,|_|{}),Err(file_workflow::Error::Csv(_))));
+                recipient.save_new(&key_file,pass(),17).unwrap();
+                let disk=file_workflow::reconcile_files(vec![input()],&csv_file,Delimiter::Comma,&mapping,
+                    &TestAdapter,||false,|_|{}).unwrap();
+                let report=disk.report().unwrap();
+                assert_eq!(report.rows(),2);assert_eq!(report.matches().len(),1);
+                assert_eq!(report.matches()[0].row,1);
+                assert!(matches!(file_workflow::reconcile_files(vec![input()],&csv_file,Delimiter::Comma,
+                    &mapping,&TestAdapter,||true,|_|{}),Err(file_workflow::Error::Cancelled)));
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
             let csv=workflow_reports::render(&run,Format::Csv).unwrap();
             let json_bytes=workflow_reports::render(&run,Format::Json).unwrap();
             let pdf=workflow_reports::render(&run,Format::Pdf).unwrap();
