@@ -1,0 +1,20 @@
+[package]
+name = "egressio-xwing-qualification"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "chacha", "getrandom", "x25519", "mlkem", "hkdfsha2"] }
+age = { version = "=0.12.1", default-features = false }
+base64 = "=0.21.7"
+rand_core = { version = "0.9", features = ["os_rng"] }
+sha2 = "=0.10.9"
+zeroize = "=1.9.2"
+
+[lints.rust]
+unsafe_code = "forbid"
