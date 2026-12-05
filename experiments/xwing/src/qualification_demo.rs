@@ -5,7 +5,7 @@ use crate::{Recipient,workflow::{self,ArtifactInput,Progress,RunResult}};
 use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer,SigningKey};
 use egressio_evidence::{
-    candidate_matching::{InvalidCell,Normalizer,Profile},
+    candidate_matching::{PII_V1,PII_V1_HASH},pii_v1::PiiV1Normalizer,
     csv_input::Delimiter,demo_reconciliation::{Kind,Mapping},
     signature_verification::{CandidateTrust,ExpectedArtifact},
 };
@@ -19,19 +19,11 @@ use zeroize::Zeroizing;
 const TENANT:&str="qualification-tenant";
 const SITE:&str="qualification.example.invalid";
 pub const ROWS:u64=6;
-const CSV:&[u8]=b"id;email;email2;phone;iban;card\n001;demo-alice;demo-alice;demo-phone-a;;\n001;demo-alice;;;;\n003;demo-bob;;;;\n004;;;;demo-iban-a;demo-card-a\n005;demo-none;;;;\n006;invalid;;;;\n";
+const CSV:&[u8]=b"id;email;email2;phone;iban;card\n001;Alice@EXAMPLE.INVALID;Alice@example.invalid;+33 6 12 34 56 78;;\n001;Alice@example.invalid;;;;\n003;Bob@example.invalid;;;;\n004;;;;de89 3704 0044 0532 0130 00;4111 1111 1111 1111\n005;None@example.invalid;;;;\n006;invalid;;;;\n";
 type Kem=XWingRejectNonContrib;
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Error{Random,Encode,Crypto,Trust,Cancelled,Workflow(workflow::Error),FileWorkflow(crate::file_workflow::Error)}
 
-struct SyntheticAdapter;
-impl Normalizer for SyntheticAdapter{
-    fn supports(&self,p:Profile<'_>)->bool{p.detector=="test-only"&&p.normalization=="test-only"&&p.hash=="test-only"}
-    fn normalize(&self,_:Profile<'_>,cell:&str,out:&mut[u8;254])->Result<usize,InvalidCell>{
-        if !cell.starts_with("demo-")||cell.len()>out.len()||!cell.is_ascii(){return Err(InvalidCell);}
-        out[..cell.len()].copy_from_slice(cell.as_bytes());Ok(cell.len())
-    }
-}
 fn encode(v:&Value)->Result<Vec<u8>,Error>{serde_json::to_vec(v).map_err(|_|Error::Encode)}
 fn signer()->Result<SigningKey,Error>{
     let mut seed=Zeroizing::new([0u8;32]);
@@ -65,18 +57,18 @@ fn run_inner(mut cancelled:impl FnMut()->bool,mut progress:impl FnMut(u64),#[cfg
         "sequence":"1","start_ms":"10","end_ms":"20","payload_schema":"records-v2"});
     let mut keys=Vec::new();let mut records=Vec::new();
     for (i,(kind,epoch,value,outcome)) in [
-        ("email","1","demo-alice","observed_only"),("email","2","demo-alice","forwarded"),
-        ("phone","1","demo-phone-a","uncertain"),("email","3","demo-bob","uncertain"),
-        ("iban","1","demo-iban-a","observed_only"),("card","2","demo-card-a","observed_only")
+        ("email","1","Alice@example.invalid","observed_only"),("email","2","Alice@example.invalid","forwarded"),
+        ("phone","1","+33612345678","uncertain"),("email","3","Bob@example.invalid","uncertain"),
+        ("iban","1","DE89370400440532013000","observed_only"),("card","2","4111111111111111","observed_only")
     ].into_iter().enumerate(){
         if cancelled(){return Err(Error::Cancelled);}
         let mut key=Zeroizing::new([0u8;32]);OsRng.try_fill_bytes(&mut key[..]).map_err(|_|Error::Random)?;
         let key_ref=format!("key-{i}");
         keys.push(json!({"key_ref":key_ref,"authority":"qualification-authority","generation":"qualification-generation",
-            "epoch":epoch,"site":SITE,"kind":kind,"hash_version":"test-only","value_key":URL_SAFE_NO_PAD.encode(&key[..])}));
+            "epoch":epoch,"site":SITE,"kind":kind,"hash_version":PII_V1_HASH,"value_key":URL_SAFE_NO_PAD.encode(&key[..])}));
         records.push(json!({"id":format!("record-{i}"),"key_ref":key_ref,"authority":"qualification-authority",
-            "generation":"qualification-generation","epoch":epoch,"kind":kind,"detector_version":"test-only",
-            "normalization_version":"test-only","hash_version":"test-only",
+            "generation":"qualification-generation","epoch":epoch,"kind":kind,"detector_version":PII_V1,
+            "normalization_version":PII_V1,"hash_version":PII_V1_HASH,
             "fingerprint":URL_SAFE_NO_PAD.encode(&blake3::keyed_hash(&key,value.as_bytes()).as_bytes()[..16]),
             "observed_ms":"15","outcome":outcome,"endpoint_template":null,"context_label":null,"ip_prefix":null}));
     }
@@ -120,13 +112,13 @@ fn run_inner(mut cancelled:impl FnMut()->bool,mut progress:impl FnMut(u64),#[cfg
         std::fs::write(&csv,CSV).map_err(|_|Error::Encode)?;
         let frames=[proof];
         let input_file=||FileArtifact{frames:&frames,key_file:&key_file,passphrase:pass(),trust:&trust,expected:input.expected};
-        assert!(matches!(file_workflow::reconcile_files(vec![input_file()],&dir.join("missing.csv"),Delimiter::Semicolon,&mapping,&SyntheticAdapter,||false,|_|{}),Err(file_workflow::Error::Csv(_))));
+        assert!(matches!(file_workflow::reconcile_files(vec![input_file()],&dir.join("missing.csv"),Delimiter::Semicolon,&mapping,&PiiV1Normalizer,||false,|_|{}),Err(file_workflow::Error::Csv(_))));
         let encrypted=recipient.protect(pass(),17).map_err(|_|Error::Crypto)?;
         egressio_evidence::demo_reports::write_new_bytes(&encrypted,&key_file).map_err(|_|Error::Encode)?;
-        return file_workflow::reconcile_files(vec![input_file()],&csv,Delimiter::Semicolon,&mapping,&SyntheticAdapter,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);}).map_err(Error::FileWorkflow);
+        return file_workflow::reconcile_files(vec![input_file()],&csv,Delimiter::Semicolon,&mapping,&PiiV1Normalizer,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);}).map_err(Error::FileWorkflow);
     }
     workflow::reconcile(&[input],CSV,Delimiter::Semicolon,&mapping,
-        &SyntheticAdapter,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);})
+        &PiiV1Normalizer,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);})
         .map_err(|e|if e==workflow::Error::Cancelled{Error::Cancelled}else{Error::Workflow(e)})
 }
 #[cfg(test)]

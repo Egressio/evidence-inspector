@@ -244,8 +244,8 @@ impl App {
             ui.label(self.tr("Le profil PII du proxy n'est pas encore intégré. L'exemple ne reproduit pas ses empreintes.",
                 "The shared proxy PII profile is not integrated. Demo fingerprints are not proxy-compatible."));
             #[cfg(feature="qualification-demo")]
-            ui.label(self.tr("Signature, X-Wing HPKE v2 et BLAKE3 réellement exécutés sur le profil fictif. Le normaliseur pii-v1 a été qualifié en privé ; sa distribution reste bloquée.",
-                "Actual signature, X-Wing HPKE v2 and BLAKE3 execution on fictional data. pii-v1 was privately qualified; public distribution remains gated."));
+            ui.label(self.tr("Signature, X-Wing HPKE v2 et BLAKE3 réellement exécutés sur le profil fictif. Le normaliseur pii-v1 est intégré ; les imports réels restent bloqués.",
+                "Actual signature, X-Wing HPKE v2 and BLAKE3 execution on fictional data. The pii-v1 normalizer is integrated; real imports remain gated."));
         });
         if let Some(work)=&self.work{
             let p=work.progress.load(Ordering::Relaxed) as f32/DEMO_ROWS as f32;
@@ -269,7 +269,7 @@ impl App {
             let missing=result.artifacts().iter().flat_map(|a|&a.metadata().chunks).filter(|c|c.local==egressio_evidence::revision_plan::LocalAvailability::ClaimedUnavailable).count();
             ui.label(format!("{}: {missing}",self.tr("Chunks indisponibles","Unavailable chunks")));
             if let Some(r)=result.report(){
-                ui.label(format!("{}: {}",self.tr("Champs invalides","Invalid fields"),r.invalid_fields()));
+                ui.label(format!("{}: {}",self.tr("Champs non normalisables","Unnormalizable fields"),r.invalid_fields()));
                 ui.label(format!("{}: {}",self.tr("Champs sans domaine exploitable","Fields without matchable domain"),r.no_key_fields()));
             }
         });

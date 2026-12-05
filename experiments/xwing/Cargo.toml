@@ -22,7 +22,7 @@ blake3 = { version = "=1.8.8", optional = true }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"], optional = true }
 
 [features]
-qualification-demo = ["dep:blake3", "dep:ed25519-dalek"]
+qualification-demo = ["dep:blake3", "dep:ed25519-dalek", "egressio-evidence/qualification-pii-v1"]
 
 [[bin]]
 name = "evidence-hybrid-qualification"
