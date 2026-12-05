@@ -25,6 +25,7 @@ pub enum Error {
     Encrypt,
     Decrypt,
     Payload,
+    Authentication(egressio_evidence::signature_verification::Error),
 }
 
 /// Not Clone or Debug. Owns the serialized private key in a zeroizing
@@ -135,7 +136,7 @@ impl Recipient {
         if !jws(certificate)||!jws(challenge){return Err(Error::Payload);}
         if certificate.len()>16*1024{return Err(Error::Limit);}
         let checked = trust.verify_challenge(certificate.as_bytes(),challenge.as_bytes(),expected,now_ms)
-            .map_err(|_| Error::Payload)?;
+            .map_err(Error::Authentication)?;
         if checked.tenant() != self.tenant || checked.recipient_kid() != &self.kid() {
             return Err(Error::Key);
         }
@@ -280,6 +281,10 @@ mod tests {
         let restored = Recipient::parse_plaintext(plain.as_bytes(), "test-tenant").unwrap();
         assert_eq!(restored.kid(), r.kid());
         assert_eq!(Recipient::parse_plaintext(plain.as_bytes(), "other").err(), Some(Error::Tenant));
+        let duplicate=plain.replace(r#""tenant":"test-tenant""#,r#""tenant":"test-tenant","tenant":"test-tenant""#);
+        assert_eq!(Recipient::parse_plaintext(duplicate.as_bytes(),"test-tenant").err(),Some(Error::Payload));
+        let noncanonical=plain.replace(&URL_SAFE_NO_PAD.encode(&r.secret[..]),&format!("{}=",URL_SAFE_NO_PAD.encode(&r.secret[..])));
+        assert_eq!(Recipient::parse_plaintext(noncanonical.as_bytes(),"test-tenant").err(),Some(Error::Payload));
         let bad = plain.replace("recipient-x25519", "recipient-x25518");
         assert_eq!(Recipient::parse_plaintext(bad.as_bytes(), "test-tenant").err(), Some(Error::Payload));
     }
@@ -371,6 +376,9 @@ mod tests {
             bytes
         };
         let valid = frame(&signed,&body);
+        let mut rebound=manifest.clone();rebound["chunks"][0]["binding"]["start_ms"]=json!("11");
+        let rebound=frame(&sign(&rebound,&signer,"egressio-evidence-manifest-v1"),&body);
+        assert_eq!(validate_candidate(&[&rebound],&trust,&expected,&recipient),Err(CheckedError::Crypto(Error::Decrypt)));
         let got = validate_candidate(&[&valid],&trust,&expected,&recipient).unwrap();
         assert_eq!(got.unique_records,1);
         assert_eq!(got.records_with_keys,1);
@@ -438,6 +446,29 @@ mod tests {
             let summary:Value=serde_json::from_slice(&workflow_reports::render(&run,Format::Json).unwrap()).unwrap();
             assert_eq!(summary["status"],"no_matchable_evidence");
             assert!(summary["matching"].is_null());
+            // Another selected artifact has a signed unavailable chunk.
+            // A zero-match CSV must not conceal that coverage gap.
+            claims2["artifact"]=json!("other-artifact");
+            claims2["chunks"][0]["binding"]["artifact"]=json!("other-artifact");
+            let deleted=sign(&claims2,&signer,"egressio-evidence-manifest-v1");
+            let mut unavailable=egressio_evidence::evidence_frame::MAGIC.to_vec();
+            for field in [deleted.as_slice(),cert.as_slice()]{
+                unavailable.extend_from_slice(&(field.len() as u32).to_be_bytes());unavailable.extend_from_slice(field);
+            }
+            unavailable.extend_from_slice(&0u32.to_be_bytes());
+            let present=[full.as_slice()];let absent=[unavailable.as_slice()];
+            let inputs=[workflow::ArtifactInput{frames:&present,trust:&trust,recipient:&recipient,expected},
+                workflow::ArtifactInput{frames:&absent,trust:&trust,recipient:&recipient,expected:ExpectedArtifact{artifact:"other-artifact",..expected}}];
+            let run=workflow::reconcile(&inputs,b"email\ndemo-other\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&TestAdapter,||false,|_|{}).unwrap();
+            assert!(run.partial_coverage());
+            assert_eq!(run.report().unwrap().matches().len(),0);
+            let summary:Value=serde_json::from_slice(&workflow_reports::render(&run,Format::Json).unwrap()).unwrap();
+            assert_eq!(summary["status"],"partial_coverage");
+            assert_eq!(summary["matching"]["matched_rows"],0);
+            let csv=String::from_utf8(workflow_reports::render(&run,Format::Csv).unwrap()).unwrap();
+            assert!(csv.lines().any(|line|line.starts_with("summary,")&&line.ends_with(",partial")));
+            assert!(String::from_utf8_lossy(&workflow_reports::render(&run,Format::Pdf).unwrap()).contains("Coverage: partial"));
+
         }
         let wrong = Recipient::generate("test-tenant").unwrap();
         assert_eq!(validate_candidate(&[&valid],&trust,&expected,&wrong),Err(CheckedError::Recipient));

@@ -668,4 +668,21 @@ mod tests {
         assert_eq!(input.body_left, last as u32 + 1);
     }
 
+    #[test]
+    fn hybrid_exact_body_bounds_and_explicit_magic(){
+        let w=WireProfile::XWingV2;
+        for n in [w.min_body(),w.max_body()]{
+            let mut b=frame(&[(1,n)]);b[..8].copy_from_slice(w.magic());
+            assert_eq!(read_hybrid_untrusted(&b[..],&mut Visitor::default()).unwrap().included_chunks,1);
+            assert_eq!(error(&b),Kind::Magic);
+        }
+        for n in [w.min_body()-1,w.max_body()+1]{
+            let mut b=metadata();b[..8].copy_from_slice(w.magic());
+            b.extend_from_slice(&1u32.to_be_bytes());b.extend_from_slice(&1u64.to_be_bytes());b.extend_from_slice(&n.to_be_bytes());
+            assert_eq!(read_hybrid_untrusted(&b[..],&mut Visitor::default()).unwrap_err().kind,Kind::BodyLength);
+        }
+        let b=frame(&[(1,49)]);
+        assert_eq!(read_hybrid_untrusted(&b[..],&mut Visitor::default()).unwrap_err().kind,Kind::Magic);
+    }
+
 }

@@ -687,6 +687,20 @@ mod tests {
             verify_selection(vec![old.as_slice(), corrupt.as_slice()], &t, &wanted),
             Err(SelectionError::Authentication(Error::BodyDigest))
         );
+        // Both copies are independently signed and each supplied body digest
+        // is valid, yet revisions may not rewrite the immutable descriptor.
+        let mut different=body.clone();different[0]^=1;
+        let mut modified=claims(wire);
+        modified["chunks"][0]["sha256"]=json!(URL_SAFE_NO_PAD.encode(digest(&different)));
+        let same_revision=framed(&sign(&modified,&signer_key(),"egressio-evidence-manifest-v1"),cert,Some(&different));
+        assert_eq!(verify_selection(vec![old.as_slice(),same_revision.as_slice()],&t,&wanted),Err(SelectionError::Plan(crate::revision_plan::Error::ConflictingRevision)));
+        modified["revision"]=json!((revision+1).to_string());
+        let different_revision=framed(&sign(&modified,&signer_key(),"egressio-evidence-manifest-v1"),cert,Some(&different));
+        assert_eq!(verify_selection(vec![old.as_slice(),different_revision.as_slice()],&t,&wanted),Err(SelectionError::Plan(crate::revision_plan::Error::ConflictingDescriptor)));
+        let bad_signature=framed(&sign(&claims(wire),&root_key(),"egressio-evidence-manifest-v1"),cert,Some(&body));
+        assert!(matches!(verify_selection(vec![old.as_slice(),bad_signature.as_slice()],&t,&wanted),Err(SelectionError::Authentication(_))));
+        let budget=2*old.len() as u64-1;
+        assert_eq!(crate::authenticated_selection::verify_with_test_budget(vec![old.as_slice(),old.as_slice()],&t,&wanted,budget),Err(SelectionError::Limit));
         let mut trailing = old.clone();
         trailing.push(0);
         assert_eq!(

@@ -64,11 +64,18 @@ fn signed_hybrid_envelope_and_no_downgrade(){
     let fr=frame(&wire,&c,&body);
     assert!(checked_payload::validate_candidate(&[&fr],&trust,&expected,&r).is_ok());
     assert!(checked_payload::prepare_candidate_index(&[&fr],&trust,&expected,&r).is_ok());
+    let summary=egressio_evidence::authenticated_selection::verify_hybrid_selection(vec![fr.as_slice()],&trust,&expected).unwrap();
+    assert_eq!(summary.present_chunks,1);
+    assert!(egressio_evidence::authenticated_selection::verify_selection(vec![fr.as_slice()],&trust,&expected).is_err());
+    assert!(egressio_evidence::authenticated_selection::verify_hybrid_selection(vec![fr.as_slice()],&old_trust,&expected).is_err());
     assert!(matches!(checked_payload::validate_candidate(&[&fr],&old_trust,&expected,&r),Err(checked_payload::Error::WrongWireProfile)));
     let mut bad=fr.clone();bad[..8].copy_from_slice(b"EGRESS01");
     assert!(checked_payload::validate_candidate(&[&bad],&trust,&expected,&r).is_err());
     let mut bad=fr.clone();*bad.last_mut().unwrap()^=1;
     assert!(matches!(checked_payload::validate_candidate(&[&bad],&trust,&expected,&r),Err(checked_payload::Error::Authentication(_))));
+    let mut rebound=m.clone();rebound["chunks"][0]["binding"]["start_ms"]=json!("11");
+    let rebound=frame(&sign(&rebound,&leaf,"egressio-evidence-manifest-v2"),&c,&body);
+    assert!(matches!(checked_payload::validate_candidate(&[&rebound],&trust,&expected,&r),Err(checked_payload::Error::Crypto(Error::Decrypt))));
     // Even an authenticated body digest cannot replace successful AEAD verification.
     let mut corrupt=body;*corrupt.last_mut().unwrap()^=1;
     m["chunks"][0]["sha256"]=json!(URL_SAFE_NO_PAD.encode(Sha256::digest(&corrupt)));
@@ -92,6 +99,8 @@ fn signed_hybrid_enrollment_challenge(){
     let value:Value=serde_json::from_str(&response).unwrap();
     assert_eq!(value["answer"],json!(URL_SAFE_NO_PAD.encode(answer)));
     assert_eq!(value["profile"],json!(PROFILE));
-    assert!(r.answer_challenge(&trust,&wanted,&wrapper,90).is_err());
+    assert_eq!(r.answer_challenge(&trust,&wanted,&wrapper,90).err(),Some(Error::Authentication(egressio_evidence::signature_verification::Error::Validity)));
+    let wrong=ExpectedEnrollment{site:"elsewhere.invalid",..wanted};
+    assert_eq!(r.answer_challenge(&trust,&wrong,&wrapper,50).err(),Some(Error::Authentication(egressio_evidence::signature_verification::Error::Scope)));
     assert!(trust.verify_challenge(&c,&signed,&wanted,50).is_err());
 }

@@ -91,6 +91,7 @@ impl<R: Read> Read for BudgetReader<R> {
 /// The latest revision is the highest selected, not necessarily the
 /// latest server revision. No assertion about online trust or signing time.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Summary {
     pub selected_revisions: Vec<u64>,
     pub present_chunks: usize,
@@ -112,19 +113,23 @@ pub fn verify_selection<R: Read>(
     trust: &CandidateTrust,
     expected: &ExpectedArtifact<'_>,
 ) -> Result<Summary, Error> {
-    verify_for(inputs,trust,expected,crate::wire_profile::WireProfile::ClassicalDraft)
+    verify_for(inputs,trust,expected,crate::wire_profile::WireProfile::ClassicalDraft,MAX_SELECTION_BYTES)
 }
 
 /// Explicit hybrid selection; uses only the v2 framing and trust profile.
 pub fn verify_hybrid_selection<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArtifact<'_>)->Result<Summary,Error>{
-    verify_for(inputs,trust,expected,crate::wire_profile::WireProfile::XWingV2)
+    verify_for(inputs,trust,expected,crate::wire_profile::WireProfile::XWingV2,MAX_SELECTION_BYTES)
 }
-fn verify_for<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArtifact<'_>,wire:crate::wire_profile::WireProfile)->Result<Summary,Error>{
+#[cfg(test)]
+pub(crate) fn verify_with_test_budget<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArtifact<'_>,budget:u64)->Result<Summary,Error>{
+    verify_for(inputs,trust,expected,crate::wire_profile::WireProfile::ClassicalDraft,budget)
+}
+fn verify_for<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArtifact<'_>,wire:crate::wire_profile::WireProfile,budget:u64)->Result<Summary,Error>{
     if trust.wire_profile()!=wire{return Err(Error::WrongWireProfile);}
     if inputs.is_empty() { return Err(Error::Plan(revision_plan::Error::Empty)); }
     if inputs.len() > revision_plan::MAX_REVISIONS { return Err(Error::Limit); }
     let mut frames = Vec::with_capacity(inputs.len());
-    let mut remaining = MAX_SELECTION_BYTES;
+    let mut remaining = budget;
     for input in inputs {
         let mut reader = BudgetReader { input, remaining, exceeded: false };
         let mut visitor = Visitor { trust, expected, manifest: None, sequences: Vec::new(), error: None };
@@ -151,7 +156,7 @@ fn verify_for<R:Read>(inputs:Vec<R>,trust:&CandidateTrust,expected:&ExpectedArti
         present_chunks: 0,
         historical_chunks: 0,
         unavailable_chunks: 0,
-        encoded_bytes: MAX_SELECTION_BYTES - remaining,
+        encoded_bytes: budget - remaining,
         root_kid: *trust.root_kid(),
         status_sequence: trust.status_sequence(),
         status_issued_ms: trust.status_issued_ms(),

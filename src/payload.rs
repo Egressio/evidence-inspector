@@ -469,6 +469,10 @@ mod tests {
         let p = payload(1, json!([key(),k2]), json!([record(),r2]));
         let result = validate_synthetic(&[candidate(&m,1,&p)]).unwrap();
         assert_eq!(result.records_with_keys, 2);
+        let mut reused=key();reused["key_ref"]=json!("k2");reused["kind"]=json!("phone");
+        let mut second=record();second["id"]=json!("r2");second["key_ref"]=json!("k2");second["kind"]=json!("phone");
+        let p=payload(1,json!([key(),reused]),json!([record(),second]));
+        assert_eq!(validate_synthetic(&[candidate(&m,1,&p)]),Err(Error::SecretConflict));
     }
 
 }

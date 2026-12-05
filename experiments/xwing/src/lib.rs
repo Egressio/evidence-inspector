@@ -38,6 +38,7 @@ pub enum Error {
     Encrypt,
     Decrypt,
     Payload,
+    Authentication(egressio_evidence::signature_verification::Error),
 }
 
 /// Not Clone or Debug. Owns the serialized private key in a zeroizing
@@ -134,7 +135,7 @@ impl Recipient {
         if !jws(certificate)||!jws(challenge){return Err(Error::Payload);}
         if certificate.len()>16*1024{return Err(Error::Limit);}
         let checked = trust.verify_hybrid_challenge(certificate.as_bytes(),challenge.as_bytes(),expected,now_ms)
-            .map_err(|_| Error::Payload)?;
+            .map_err(Error::Authentication)?;
         if checked.tenant() != self.tenant || checked.recipient_kid() != &self.kid() {
             return Err(Error::Key);
         }
@@ -402,3 +403,6 @@ mod tests {
 
 #[cfg(test)]
 mod authenticated_tests;
+
+#[cfg(test)]
+mod independent_kats;
