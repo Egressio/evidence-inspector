@@ -113,6 +113,20 @@ fn decode_value_key(v:&Value)->Result<Zeroizing<[u8;32]>,Error>{
         || encoded[..]!=text.as_bytes()[..] {return Err(Error::Schema);}
     Ok(key)
 }
+fn decode_fingerprint(v:&Value)->Result<SensitiveFingerprint,Error>{
+    use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
+    let text=manifest::string(v)?;
+    if text.len()!=22{return Err(Error::Schema);}
+    let mut scratch=Zeroizing::new([0u8;18]);
+    if URL_SAFE_NO_PAD.decode_slice(text,&mut scratch[..]).map_err(|_|Error::Schema)?!=16{return Err(Error::Schema);}
+    let mut fp=SensitiveFingerprint([0u8;16]);
+    fp.0.copy_from_slice(&scratch[..16]);
+    let mut encoded=Zeroizing::new([0u8;22]);
+    if URL_SAFE_NO_PAD.encode_slice(&fp.0,&mut encoded[..]).map_err(|_|Error::Schema)?!=22 || encoded[..]!=text.as_bytes()[..]{
+        return Err(Error::Schema);
+    }
+    Ok(fp)
+}
 fn optional_id(v:&Value) -> Result<Option<String>,Error> {
     if v.is_null() { Ok(None) } else { Ok(Some(manifest::id(v,false)?)) }
 }
@@ -165,7 +179,7 @@ impl Record {
             // Registry validation and normalisation parity are separate gates.
             detector:manifest::id(&o["detector_version"],false)?,
             normalization:manifest::id(&o["normalization_version"],false)?,
-            fingerprint:SensitiveFingerprint(manifest::fixed(&o["fingerprint"])?),
+            fingerprint:decode_fingerprint(&o["fingerprint"])?,
             observed_ms,
             outcome:manifest::one_of(&o["outcome"],&["observed_only","forwarded","uncertain"])?,
             endpoint:optional_text(&o["endpoint_template"])?,

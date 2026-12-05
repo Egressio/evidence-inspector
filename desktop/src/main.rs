@@ -261,6 +261,17 @@ impl App {
         self.heading(ui,self.tr("Résultats de l'analyse","Analysis results"),self.tr("Calcul réel sur un jeu fictif — aucune conclusion sur une fuite réelle.",
             "Actual computation on a fictional dataset — no conclusion about a real breach."));
         let Some(result)=self.result.take()else{return};
+        #[cfg(feature="qualification-demo")]
+        self.card().show(ui,|ui|{
+            ui.heading(self.tr("Couverture de la sélection","Selection coverage"));
+            ui.label(if result.partial_coverage(){self.tr("Couverture partielle","Partial coverage")}else{self.tr("Preuves sélectionnées uniquement","Selected evidence only")});
+            let missing=result.artifacts().iter().flat_map(|a|&a.metadata().chunks).filter(|c|c.local==egressio_evidence::revision_plan::LocalAvailability::ClaimedUnavailable).count();
+            ui.label(format!("{}: {missing}",self.tr("Chunks indisponibles","Unavailable chunks")));
+            if let Some(r)=result.report(){
+                ui.label(format!("{}: {}",self.tr("Champs invalides","Invalid fields"),r.invalid_fields()));
+                ui.label(format!("{}: {}",self.tr("Champs sans domaine exploitable","Fields without matchable domain"),r.no_key_fields()));
+            }
+        });
         if let Some(view)=summary(&result){
         ui.columns(3,|cols|{
             self.card().show(&mut cols[0],|ui|{ui.label(self.tr("Lignes analysées","Rows scanned"));ui.label(RichText::new(view.rows.to_string()).size(30.).strong());});

@@ -284,8 +284,30 @@ mod tests {
         assert_eq!(Recipient::parse_plaintext(plain.as_bytes(), "other").err(), Some(Error::Tenant));
         let duplicate=plain.replace(r#""tenant":"test-tenant""#,r#""tenant":"test-tenant","tenant":"test-tenant""#);
         assert_eq!(Recipient::parse_plaintext(duplicate.as_bytes(),"test-tenant").err(),Some(Error::Payload));
-        let noncanonical=plain.replace(&URL_SAFE_NO_PAD.encode(&r.secret[..]),&format!("{}=",URL_SAFE_NO_PAD.encode(&r.secret[..])));
+        // 32 bytes => 43 symbols; the final symbol has two unused bits.
+        // Set one unused bit, preserving both the length and the decoded
+        // bytes under a permissive decoder. Strict decoding must reject it.
+        let canonical=URL_SAFE_NO_PAD.encode(&r.secret[..]);
+        let alphabet=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut bad=canonical.as_bytes().to_vec();
+        let last=alphabet.iter().position(|&b|b==bad[42]).unwrap();
+        assert_eq!(last & 3,0);
+        bad[42]=alphabet[last|1];
+        let bad=String::from_utf8(bad).unwrap();
+        assert_eq!(bad.len(),43);
+        use base64::{alphabet,engine::{GeneralPurpose,GeneralPurposeConfig,DecodePaddingMode}};
+        let permissive=GeneralPurpose::new(&alphabet::URL_SAFE,GeneralPurposeConfig::new()
+            .with_encode_padding(false).with_decode_padding_mode(DecodePaddingMode::RequireNone)
+            .with_decode_allow_trailing_bits(true));
+        assert_eq!(permissive.decode(&bad).unwrap(),r.secret[..]);
+        assert!(URL_SAFE_NO_PAD.decode(&bad).is_err());
+        let noncanonical=plain.replace(&canonical,&bad);
+        assert_eq!(noncanonical.len(),plain.len());
         assert_eq!(Recipient::parse_plaintext(noncanonical.as_bytes(),"test-tenant").err(),Some(Error::Payload));
+        let other=Recipient::generate("test-tenant").unwrap();
+        let mismatched=plain.replace(&r.public_jwk(),&other.public_jwk());
+        assert_eq!(mismatched.len(),plain.len());
+        assert_eq!(Recipient::parse_plaintext(mismatched.as_bytes(),"test-tenant").err(),Some(Error::Payload));
         let bad = plain.replace("recipient-x25519", "recipient-x25518");
         assert_eq!(Recipient::parse_plaintext(bad.as_bytes(), "test-tenant").err(), Some(Error::Payload));
     }
@@ -496,7 +518,7 @@ mod tests {
     #[test]
     fn signed_challenge_answer_is_bound_and_expires() {
         use ed25519_dalek::{Signer, SigningKey};
-        use egressio_evidence::signature_verification::{CandidateTrust, ExpectedEnrollment};
+        use egressio_evidence::signature_verification::{CandidateTrust, ExpectedEnrollment, Error as AuthError};
         use hpke::{aead::ChaCha20Poly1305, kdf::HkdfSha256, OpModeS};
         use rand_core::UnwrapErr;
         use serde_json::{json, Value};
@@ -546,15 +568,44 @@ mod tests {
         let parsed: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(parsed["answer"],URL_SAFE_NO_PAD.encode(answer));
         assert_eq!(parsed["enrollment_id"],"pending-a");
-        assert!(recipient.answer_challenge(&trust,&expected,&wire,200).is_err());
+        assert_eq!(recipient.answer_challenge(&trust,&expected,&wire,200).err(),Some(Error::Authentication(AuthError::Validity)));
         let wrong = ExpectedEnrollment { enrollment_id:"pending-b", ..expected };
-        assert!(recipient.answer_challenge(&trust,&wrong,&wire,150).is_err());
+        assert_eq!(recipient.answer_challenge(&trust,&wrong,&wire,150).err(),Some(Error::Authentication(AuthError::ExpectedArtifact)));
+        let wrong_site=ExpectedEnrollment{site:"elsewhere.invalid",..wrong};
+        assert_eq!(recipient.answer_challenge(&trust,&wrong_site,&wire,150).err(),Some(Error::Authentication(AuthError::Scope)));
         cert["purpose"] = json!("incident-evidence");
-        assert!(recipient.answer_challenge(&trust,&expected,&wrapper(&claims,&cert),150).is_err());
+        assert_eq!(recipient.answer_challenge(&trust,&expected,&wrapper(&claims,&cert),150).err(),Some(Error::Authentication(AuthError::Purpose)));
         cert["purpose"] = json!("recipient-challenge");
+        let mut too_long=claims.clone();too_long["expires_ms"]=json!("600101");
+        assert_eq!(recipient.answer_challenge(&trust,&expected,&wrapper(&too_long,&cert),150).err(),Some(Error::Authentication(AuthError::Validity)));
+        let revoked=sign(&json!({"profile":"egressio-evidence-v1","root_kid":URL_SAFE_NO_PAD.encode(kid(&root)),
+            "sequence":"2","issued_ms":"51","revoked_signer_kids":[URL_SAFE_NO_PAD.encode(kid(&signer))]}),&root,"egressio-evidence-status-v1");
+        let revoked=CandidateTrust::from_independent_root(&serde_json::to_vec(&jwk(&root)).unwrap(),&kid(&root),revoked.as_bytes(),2).unwrap();
+        assert_eq!(recipient.answer_challenge(&revoked,&expected,&wire,150).err(),Some(Error::Authentication(AuthError::RevokedSigner)));
+        let outsider=key();
+        let wrong_cert=serde_json::to_vec(&json!({"certificate":sign(&cert,&outsider,"egressio-evidence-signer-v1"),"challenge":sign(&claims,&signer,"egressio-evidence-challenge-v1")})).unwrap();
+        assert_eq!(recipient.answer_challenge(&trust,&expected,&wrong_cert,150).err(),Some(Error::Authentication(AuthError::KeyId)));
         // Valid new signature with modified AAD must not decrypt.
         claims["challenge_id"] = json!("challenge-b");
-        assert!(recipient.answer_challenge(&trust,&expected,&wrapper(&claims,&cert),150).is_err());
+        assert_eq!(recipient.answer_challenge(&trust,&expected,&wrapper(&claims,&cert),150).err(),Some(Error::Decrypt));
+    }
+
+
+    #[test]
+    fn header_work_factors_and_extra_stanza_rejected_before_kdf(){
+        let salt=STANDARD_NO_PAD.encode([1u8;16]);
+        let wrapped=STANDARD_NO_PAD.encode([2u8;32]);
+        let mac=STANDARD_NO_PAD.encode([3u8;32]);
+        let make=|work:&str,extra:&str|format!("age-encryption.org/v1\n-> scrypt {salt} {work}\n{wrapped}\n{extra}--- {mac}\n{}", "x".repeat(32));
+        // These are synthetic header bytes, not authenticated age files.
+        for work in ["17","18"]{assert_eq!(check_header(make(work,"").as_bytes(),17,18),Ok(()));}
+        for work in ["16","19","017"]{
+            let file=make(work,"");
+            assert_eq!(check_header(file.as_bytes(),17,18),Err(Error::WorkFactor));
+            assert_eq!(Recipient::unlock(file.as_bytes(),"test-tenant",SecretString::from("fictional".to_owned())).err(),Some(Error::WorkFactor));
+        }
+        let extra=format!("-> scrypt {salt} 17\n{wrapped}\n");
+        assert_eq!(check_header(make("17",&extra).as_bytes(),17,18),Err(Error::Header));
     }
 
 }

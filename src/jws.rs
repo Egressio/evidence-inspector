@@ -253,4 +253,21 @@ mod tests {
         assert!(parse_untrusted(input.as_bytes(), ObjectKind::Manifest).is_ok());
     }
 
+    #[test]
+    fn mismatched_wire_type_and_profile_are_refused(){
+        let h=header(ObjectKind::Manifest.hybrid_typ());
+        let bad=encoded(&h,r#"{"profile":"egressio-evidence-v1"}"#);
+        assert_eq!(parse_hybrid_untrusted(bad.as_bytes(),ObjectKind::Manifest).err(),Some(Error::Profile));
+        let old=header(ObjectKind::Manifest.typ());
+        let bad=encoded(&old,r#"{"profile":"egressio-evidence-v2"}"#);
+        assert_eq!(parse_hybrid_untrusted(bad.as_bytes(),ObjectKind::Manifest).err(),Some(Error::Type));
+        let large=encoded(&header(ObjectKind::Signer.hybrid_typ()),&format!(r#"{{"profile":"egressio-evidence-v2","a":"{}","b":"{}"}}"#,"x".repeat(3000),"y".repeat(3000)));
+        assert!(large.len()>4096 && large.len()<ObjectKind::Signer.max_bytes());
+        // Construct the canonical key order for a syntactically valid
+        // large JWS. Actual certificate schema checking is separate.
+        let payload=serde_json::to_string(&serde_json::json!({"profile":"egressio-evidence-v2","a":"x".repeat(3000),"b":"y".repeat(3000)})).unwrap();
+        let large=encoded(&header(ObjectKind::Signer.hybrid_typ()),&payload);
+        assert!(parse_hybrid_untrusted(large.as_bytes(),ObjectKind::Signer).is_ok());
+    }
+
 }

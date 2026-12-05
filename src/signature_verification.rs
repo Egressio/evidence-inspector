@@ -699,6 +699,13 @@ mod tests {
         assert_eq!(verify_selection(vec![old.as_slice(),different_revision.as_slice()],&t,&wanted),Err(SelectionError::Plan(crate::revision_plan::Error::ConflictingDescriptor)));
         let bad_signature=framed(&sign(&claims(wire),&root_key(),"egressio-evidence-manifest-v1"),cert,Some(&body));
         assert!(matches!(verify_selection(vec![old.as_slice(),bad_signature.as_slice()],&t,&wanted),Err(SelectionError::Authentication(_))));
+        assert_eq!(verify_selection(vec![old.as_slice();33],&t,&wanted),Err(SelectionError::Limit));
+        let short=framed(wire.as_bytes(),cert,Some(&body[..body.len()-1]));
+        assert_eq!(verify_selection(vec![short.as_slice()],&t,&wanted),Err(SelectionError::Authentication(Error::BodyLength)));
+        let mut unexpected=old.clone();
+        let body_start=unexpected.len()-body.len();
+        unexpected[body_start-12..body_start-4].copy_from_slice(&2u64.to_be_bytes());
+        assert_eq!(verify_selection(vec![unexpected.as_slice()],&t,&wanted),Err(SelectionError::Authentication(Error::UnexpectedChunk)));
         let budget=2*old.len() as u64-1;
         assert_eq!(crate::authenticated_selection::verify_with_test_budget(vec![old.as_slice(),old.as_slice()],&t,&wanted,budget),Err(SelectionError::Limit));
         let mut trailing = old.clone();

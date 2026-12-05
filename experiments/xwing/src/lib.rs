@@ -400,6 +400,24 @@ mod tests {
         let legacy = r.encode_plaintext().replace("recipient-xwing","recipient-x25519").replace(PROFILE,"egressio-evidence-v1");
         assert!(Recipient::parse_plaintext(legacy.as_bytes(),"test-tenant").is_err());
     }
+
+    #[test]
+    fn header_work_factors_and_extra_stanza_rejected_before_kdf(){
+        let salt=STANDARD_NO_PAD.encode([1u8;16]);
+        let wrapped=STANDARD_NO_PAD.encode([2u8;32]);
+        let mac=STANDARD_NO_PAD.encode([3u8;32]);
+        let make=|work:&str,extra:&str|format!("age-encryption.org/v1\n-> scrypt {salt} {work}\n{wrapped}\n{extra}--- {mac}\n{}", "x".repeat(32));
+        // These are synthetic header bytes, not authenticated age files.
+        for work in ["17","18"]{assert_eq!(check_header(make(work,"").as_bytes(),17,18),Ok(()));}
+        for work in ["16","19","017"]{
+            let file=make(work,"");
+            assert_eq!(check_header(file.as_bytes(),17,18),Err(Error::WorkFactor));
+            assert_eq!(Recipient::unlock(file.as_bytes(),"test-tenant",SecretString::from("fictional".to_owned())).err(),Some(Error::WorkFactor));
+        }
+        let extra=format!("-> scrypt {salt} 17\n{wrapped}\n");
+        assert_eq!(check_header(make("17",&extra).as_bytes(),17,18),Err(Error::Header));
+    }
+
 }
 
 #[cfg(test)]

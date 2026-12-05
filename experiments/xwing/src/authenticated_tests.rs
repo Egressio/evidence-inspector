@@ -103,4 +103,16 @@ fn signed_hybrid_enrollment_challenge(){
     let wrong=ExpectedEnrollment{site:"elsewhere.invalid",..wanted};
     assert_eq!(r.answer_challenge(&trust,&wrong,&wrapper,50).err(),Some(Error::Authentication(egressio_evidence::signature_verification::Error::Scope)));
     assert!(trust.verify_challenge(&c,&signed,&wanted,50).is_err());
+    use egressio_evidence::signature_verification::Error as AuthError;
+    let wanted=ExpectedEnrollment{site:"shop.example.invalid:8443",..wrong};
+    let make=|claims:&Value,cert:&[u8]|encode(&json!({"certificate":std::str::from_utf8(cert).unwrap(),
+        "challenge":String::from_utf8(sign(claims,&leaf,"egressio-evidence-challenge-v2")).unwrap()}));
+    let mut too_long=ch.clone();too_long["expires_ms"]=json!("600041");
+    assert_eq!(r.answer_challenge(&trust,&wanted,&make(&too_long,&c),50).err(),Some(Error::Authentication(AuthError::Validity)));
+    let revoked=sign(&json!({"profile":PROFILE,"root_kid":URL_SAFE_NO_PAD.encode(rk),"sequence":"2","issued_ms":"51",
+        "revoked_signer_kids":[URL_SAFE_NO_PAD.encode(kid(&leaf))]}),&root,"egressio-evidence-status-v2");
+    let revoked=CandidateTrust::from_independent_hybrid_root(&encode(&jwk(&root)),&rk,&revoked,2).unwrap();
+    assert_eq!(r.answer_challenge(&revoked,&wanted,&wrapper,50).err(),Some(Error::Authentication(AuthError::RevokedSigner)));
+    let outsider=signer();let wrong_cert=cert(&outsider,&leaf,"recipient-challenge");
+    assert_eq!(r.answer_challenge(&trust,&wanted,&make(&ch,&wrong_cert),50).err(),Some(Error::Authentication(AuthError::KeyId)));
 }

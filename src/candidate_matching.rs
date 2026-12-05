@@ -422,6 +422,8 @@ mod tests {
     }
     #[test]
     fn union_same_tenant_artifacts_without_double_counting_csv_rows(){
+        assert!(matches!(StructuralSelection::new(Vec::new()),Err(Error::Selection)));
+        assert!(matches!(StructuralSelection::new((0..17).map(|i|artifact_index(&format!("a-{i}"),"t",7)).collect()),Err(Error::Selection)));
         let select=StructuralSelection::new(vec![artifact_index("a","t",7),artifact_index("b","t",7)]).unwrap();
         let r=select.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],
             &FixtureNormalizer,||false,|_|{}).unwrap();
