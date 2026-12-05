@@ -14,7 +14,7 @@ const EXACT_MATCH_LIMITS:[&str;6]=[
     "Phone: no conversion between national, +international and 00 forms.",
     "Email: local-part case is preserved; only domain case is normalized.",
     "No whitespace trimming or guessed repair; non-matches do not exclude exposure.",
-    "pii-v1 uses fixed, non-exhaustive card and IBAN formats; other formats may be missed.",
+    "The proxy pii-v1 detector uses fixed, non-exhaustive card and IBAN formats; other formats may be missed.",
     "Invalid fields means unnormalizable cells, not failed bank, phone or card validation.",
 ];
 const LIMITATION:&str="Candidate build, not a production incident report. No online trust or independent signing timestamp. Non-matches do not establish absence of exposure. Rows are not people.";
