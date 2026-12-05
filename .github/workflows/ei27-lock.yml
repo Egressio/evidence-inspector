@@ -12,15 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ei/xwing-hybrid-qualification
-      - run: test "$(git rev-parse HEAD)" = "b5a57d91a672d178f7060b2a4d12430a9e41850c"
+          ref: ei/xwing-v2-authenticated-wire
+      - run: test "$(git rev-parse HEAD)" = "dc62ef9baac376f2f27225f4dbc9357838431b3f"
       - run: rustup toolchain install 1.98.1 --profile minimal
-      - run: cargo +1.98.1 generate-lockfile --manifest-path experiments/xwing/Cargo.toml
+      - run: cargo +1.98.1 metadata --format-version 1 --manifest-path experiments/xwing/Cargo.toml > /dev/null
       - name: Commit only candidate lock
         run: |
           set -euo pipefail
           git add experiments/xwing/Cargo.lock
           test "$(git diff --cached --name-only)" = experiments/xwing/Cargo.lock
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Pin X-Wing qualification dependency graph'
-          git push origin HEAD:refs/heads/ei/xwing-hybrid-qualification
+          git push origin HEAD:refs/heads/ei/xwing-v2-authenticated-wire
       - run: cargo +1.98.1 test --manifest-path experiments/xwing/Cargo.toml --locked
