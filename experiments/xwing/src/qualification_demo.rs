@@ -22,7 +22,7 @@ pub const ROWS:u64=6;
 const CSV:&[u8]=b"id;email;email2;phone;iban;card\n001;demo-alice;demo-alice;demo-phone-a;;\n001;demo-alice;;;;\n003;demo-bob;;;;\n004;;;;demo-iban-a;demo-card-a\n005;demo-none;;;;\n006;invalid;;;;\n";
 type Kem=XWingRejectNonContrib;
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub enum Error{Random,Encode,Crypto,Trust,Cancelled,Workflow(workflow::Error)}
+pub enum Error{Random,Encode,Crypto,Trust,Cancelled,Workflow(workflow::Error),FileWorkflow(crate::file_workflow::Error)}
 
 struct SyntheticAdapter;
 impl Normalizer for SyntheticAdapter{
@@ -123,7 +123,7 @@ fn run_inner(mut cancelled:impl FnMut()->bool,mut progress:impl FnMut(u64),#[cfg
         assert!(matches!(file_workflow::reconcile_files(vec![input_file()],&dir.join("missing.csv"),Delimiter::Semicolon,&mapping,&SyntheticAdapter,||false,|_|{}),Err(file_workflow::Error::Csv(_))));
         let encrypted=recipient.protect(pass(),17).map_err(|_|Error::Crypto)?;
         egressio_evidence::demo_reports::write_new_bytes(&encrypted,&key_file).map_err(|_|Error::Encode)?;
-        return file_workflow::reconcile_files(vec![input_file()],&csv,Delimiter::Semicolon,&mapping,&SyntheticAdapter,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);}).map_err(|_|Error::Crypto);
+        return file_workflow::reconcile_files(vec![input_file()],&csv,Delimiter::Semicolon,&mapping,&SyntheticAdapter,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);}).map_err(Error::FileWorkflow);
     }
     workflow::reconcile(&[input],CSV,Delimiter::Semicolon,&mapping,
         &SyntheticAdapter,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);})

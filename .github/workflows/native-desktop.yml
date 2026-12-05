@@ -12,7 +12,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - run: rustup toolchain install stable --profile minimal
       - run: rustup toolchain install 1.98.1 --profile minimal
       - if: runner.os == 'Linux'
@@ -22,7 +22,7 @@ jobs:
       - run: cargo +1.98.1 test --manifest-path desktop/Cargo.toml --locked --features qualification-demo
       - run: cargo +1.98.1 build --manifest-path desktop/Cargo.toml --locked --features qualification-demo --target-dir desktop/target/qualification
       - run: git diff --exit-code -- desktop/Cargo.lock
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: evidence-desktop-${{ matrix.os }}-unsigned
           path: |
@@ -50,7 +50,7 @@ jobs:
             timeout 8s import -window "$window" captures/results.png
             test -s captures/results.png
           '
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && runner.os == 'Linux'
         with:
           name: evidence-desktop-hybrid-linux-capture

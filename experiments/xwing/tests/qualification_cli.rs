@@ -19,6 +19,7 @@ fn binary_reports_distinguish_usage_and_no_overwrite(){
     let report:serde_json::Value=serde_json::from_slice(&bytes).unwrap();
     assert_eq!(report["matching"]["matched_rows"],4);
     assert_eq!(report["wire_profile"],"egressio-evidence-v2");
+    assert!(report["exact_match_limitations"].as_array().unwrap().iter().any(|s|s.as_str().unwrap().contains("non-exhaustive card and IBAN formats")));
     assert_eq!(report["latest_server_revision_verified"],false);
     assert!(report["exact_match_limitations"].as_array().unwrap().iter().any(|s|s.as_str().unwrap().contains("national")));
     for (format,ext) in [("csv","csv"),("pdf","pdf")]{
@@ -30,6 +31,7 @@ fn binary_reports_distinguish_usage_and_no_overwrite(){
         assert!(content.contains("egressio-evidence-v2"));
         assert!(content.contains("no conversion between national"));
         assert!(content.contains("local-part case is preserved"));
+        assert!(content.contains("non-exhaustive card and IBAN formats"));
     }
     let existing=Command::new(exe).args(["demo-report","json"]).arg(&target).output().unwrap();
     assert_eq!(existing.status.code(),Some(1));

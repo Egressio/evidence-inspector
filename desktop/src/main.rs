@@ -279,6 +279,8 @@ impl App {
                 "National, +international and 00 phone forms are not converted. Email local-part case is preserved. Leading and trailing whitespace is not trimmed."));
             ui.label(self.tr("Deux représentations valides d'une même donnée peuvent ne pas correspondre, même avec une couverture complète.",
                 "Two valid representations of the same value may not match, even with complete coverage."));
+            ui.label(self.tr("pii-v1 utilise des formats de carte et d’IBAN figés et non exhaustifs. Les autres formats peuvent être manqués.",
+                "pii-v1 uses fixed, non-exhaustive card and IBAN formats. Other formats may be missed."));
         });
         if let Some(view)=summary(&result){
         ui.columns(3,|cols|{

@@ -1,4 +1,7 @@
-// Shared file admission; backend is selected at compile time.
+//! Shared bounded file admission; backend is selected at compile time.
+//! Only explicitly selected regular files are opened. Passphrases must be
+//! supplied through an appropriate local secret input, never argv/env/logs.
+//! Wrong wire profile is rejected before scrypt; no fallback.
 use crate::{WorkflowRecipient as Recipient,WorkflowRecipientError as RecipientError,WORKFLOW_WIRE_PROFILE,workflow::{self,ArtifactInput,RunResult,Progress}};
 use age::secrecy::SecretString;
 use egressio_evidence::{
