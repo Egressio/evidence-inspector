@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ei/xwing-hybrid-qualification
-      - run: test "$(git rev-parse HEAD)" = "7f4a13799b4635f1bef0367d0f83fc9b00dd36d6"
+      - run: test "$(git rev-parse HEAD)" = "b5a57d91a672d178f7060b2a4d12430a9e41850c"
       - run: rustup toolchain install 1.98.1 --profile minimal
       - run: cargo +1.98.1 generate-lockfile --manifest-path experiments/xwing/Cargo.toml
       - name: Commit only candidate lock
