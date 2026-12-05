@@ -10,8 +10,7 @@ publish = false
 # Internal bridge for the separately qualified cryptographic backends.
 # Not enabled by the default library/CLI build.
 qualification-backend = []
-# Explicit opt-in for private producer/client compatibility tests only.
-# No private code or tables are linked by this feature itself.
+# Explicit opt-in for the table-free pii-v1 candidate adapter.
 qualification-pii-v1 = ["qualification-backend"]
 
 [dependencies]

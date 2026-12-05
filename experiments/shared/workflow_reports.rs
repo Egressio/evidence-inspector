@@ -9,12 +9,13 @@ use serde_json::{json,Value};
 use std::{io::{self,Write},path::Path};
 
 const CAP:usize=16*1024*1024;
-const EXACT_MATCH_LIMITS:[&str;5]=[
+const EXACT_MATCH_LIMITS:[&str;6]=[
     "Exact canonical values only; equivalent representations may not match.",
     "Phone: no conversion between national, +international and 00 forms.",
     "Email: local-part case is preserved; only domain case is normalized.",
     "No whitespace trimming or guessed repair; non-matches do not exclude exposure.",
     "pii-v1 uses fixed, non-exhaustive card and IBAN formats; other formats may be missed.",
+    "Invalid fields means unnormalizable cells, not failed bank, phone or card validation.",
 ];
 const LIMITATION:&str="Candidate build, not a production incident report. No online trust or independent signing timestamp. Non-matches do not establish absence of exposure. Rows are not people.";
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
@@ -123,7 +124,7 @@ fn pdf(run:&RunResult)->Result<Vec<u8>,Error>{
             format!("Forwarded rows: {}",r.matches().iter().filter(|r|r.outcomes.forwarded).count()),
             format!("Uncertain rows: {}",r.matches().iter().filter(|r|!r.outcomes.forwarded&&r.outcomes.uncertain).count()),
             format!("Observed-only rows: {}",r.matches().iter().filter(|r|!r.outcomes.forwarded&&!r.outcomes.uncertain).count()),
-            format!("Invalid mapped fields: {}",r.invalid_fields()),format!("Fields without a matchable domain: {}",r.no_key_fields())]);
+            format!("Unnormalizable mapped fields: {}",r.invalid_fields()),format!("Fields without a matchable domain: {}",r.no_key_fields())]);
     }else{first.push("No matchable evidence; CSV was not scanned.".to_owned());}
     first.extend(["No online trust or independent signing timestamp.".to_owned(),
         "Non-matches do not establish absence of exposure.".to_owned(),

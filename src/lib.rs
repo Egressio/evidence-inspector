@@ -27,3 +27,6 @@ pub mod candidate_matching;
 pub mod local_files;
 
 pub mod wire_profile;
+
+#[cfg(any(test, feature = "qualification-pii-v1"))]
+pub mod pii_v1;

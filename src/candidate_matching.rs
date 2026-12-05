@@ -1,6 +1,6 @@
 //! Bounded candidate reconciliation against records-v2 derived value keys.
 //! The normalizer/registry is an explicit dependency of the caller; no
-//! private producer source or implicit profile fallback is embedded here.
+//! producer detector tables or implicit profile fallback is embedded here.
 //! Structural construction alone does not establish authentication. The
 //! isolated crypto bridge verifies the entire selection before using this
 //! API. Do not expose it as a production import until qualification passes.
@@ -32,7 +32,8 @@ pub struct Profile<'a> {
     pub kind: Kind,
 }
 /// Implementations must explicitly support the complete version tuple
-/// and emit the producer's exact canonical bytes for a whole typed cell.
+/// and emit the producer's exact canonical bytes for every accepted whole typed cell.
+/// Additional normalizable cells need not satisfy the producer detector.
 /// The candidate caller, not an evidence file, selects this adapter.
 pub trait Normalizer {
     fn supports(&self, profile: Profile<'_>) -> bool;
