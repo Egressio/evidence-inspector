@@ -178,6 +178,7 @@ impl Recipient {
         let (x, rest) = rest.split_once(r#""},"secret":""#).ok_or(Error::Payload)?;
         let (secret, rest) = rest.split_once(r#"","tenant":""#).ok_or(Error::Payload)?;
         let declared_tenant = rest.strip_suffix(r#""}"#).ok_or(Error::Payload)?;
+        if !valid_tenant(declared_tenant) { return Err(Error::Payload); }
         if declared_tenant != tenant { return Err(Error::Tenant); }
         if x.len() != 43 || secret.len() != 43 { return Err(Error::Payload); }
         // Decode into an owned wiping buffer, including the decoder's
