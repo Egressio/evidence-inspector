@@ -4,9 +4,9 @@ This isolated workspace is stacked on the classical candidate solely to qualify 
 
 - Exact public object and SHA-256 identity, 1216-byte public key, 32-byte serialized seed, age key-file candidate.
 - Fixed 1120-byte encapsulation, 1136-byte overhead; chunk and challenge domains separated.
-- Test-only HPKE opening; no raw decryption function exported.
+- Private HPKE opening behind v2 signed-manifest/digest verification and the signed enrollment challenge. No raw decryption API, no cross-profile fallback.
 - Candidate uses pinned hpke 0.15.2; its authors do not claim a formal audit of the current release. Crate minimum Rust 1.87; CI qualifies the producer's pinned 1.98.1 toolchain, not the entire dependency graph at 1.87.
-- Independent vectors, draft -10/-11 compatibility, low-order input behavior, library/secret lifecycle, full v2 signature/framing/AAD/fixture migration and real UI integration remain mandatory before release. Same-library tests are not independent interoperability evidence. Ed25519 signatures remain classical.
+- Independent vectors, draft -10/-11 compatibility, low-order input behavior, library/secret lifecycle, independent full-envelope fixtures and real UI integration remain mandatory before release. Same-library tests are not independent interoperability evidence. Ed25519 signatures remain classical.
 
 ```sh
 cargo +1.98.1 test --manifest-path experiments/xwing/Cargo.toml --locked
@@ -15,3 +15,5 @@ cargo +1.98.1 test --manifest-path experiments/xwing/Cargo.toml --locked
 Candidate dependency adjustment: age 0.12.1 pulls ml-kem 0.2.x (which selects an incompatible pre-release KEM API in the new HPKE dependency graph). The experiment uses the maintained 0.11.5 line with only scrypt key-file handling, not age public-key recipients. The on-disk age v1 format and proposed work factors are unchanged. This is a separate dependency candidate, not an approval or a downgrade/fallback policy; reassess advisories, compatibility and the maintained current age release before production.
 
 Initial Linux qualification on Rust 1.98.1 with the regenerated lock passed: [run 47504421481](https://github.com/Egressio/evidence-inspector/actions/runs/47504421481). The Windows/macOS matrix is separate; no independent-vector or production approval claim.
+
+The stacked authenticated-wire increment exercises fresh fictional signed v2 evidence and enrollment, checks the signed body digest and AEAD tag independently, and rejects v1 framing, trust snapshots and cross-profile selection. The historical v1 demo remains isolated. The application still does not import real evidence.
