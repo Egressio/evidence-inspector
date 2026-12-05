@@ -1,0 +1,26 @@
+name: X-Wing candidate lock and initial test
+on:
+  push:
+    branches: [ci/ei27-xwing-lock]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ei/xwing-hybrid-qualification
+      - run: test "$(git rev-parse HEAD)" = "7f4a13799b4635f1bef0367d0f83fc9b00dd36d6"
+      - run: rustup toolchain install 1.98.1 --profile minimal
+      - run: cargo +1.98.1 generate-lockfile --manifest-path experiments/xwing/Cargo.toml
+      - name: Commit only candidate lock
+        run: |
+          set -euo pipefail
+          git add experiments/xwing/Cargo.lock
+          test "$(git diff --cached --name-only)" = experiments/xwing/Cargo.lock
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Pin X-Wing qualification dependency graph'
+          git push origin HEAD:refs/heads/ei/xwing-hybrid-qualification
+      - run: cargo +1.98.1 test --manifest-path experiments/xwing/Cargo.toml --locked
