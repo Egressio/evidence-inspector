@@ -19,6 +19,16 @@ fn binary_reports_distinguish_usage_and_no_overwrite(){
     let report:serde_json::Value=serde_json::from_slice(&bytes).unwrap();
     assert_eq!(report["matching"]["matched_rows"],4);
     assert_eq!(report["latest_server_revision_verified"],false);
+    assert!(report["exact_match_limitations"].as_array().unwrap().iter().any(|s|s.as_str().unwrap().contains("national")));
+    for (format,ext) in [("csv","csv"),("pdf","pdf")]{
+        let output=dir.join(format!("report.{ext}"));
+        let good=Command::new(exe).args(["demo-report",format]).arg(&output).output().unwrap();
+        assert!(matches!(good.status.code(),Some(0|3)));
+        let content=fs::read(output).unwrap();
+        let content=String::from_utf8_lossy(&content);
+        assert!(content.contains("no conversion between national"));
+        assert!(content.contains("local-part case is preserved"));
+    }
     let existing=Command::new(exe).args(["demo-report","json"]).arg(&target).output().unwrap();
     assert_eq!(existing.status.code(),Some(1));
     let message=String::from_utf8_lossy(&existing.stderr);

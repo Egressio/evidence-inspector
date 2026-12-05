@@ -272,6 +272,13 @@ impl App {
                 ui.label(format!("{}: {}",self.tr("Champs sans domaine exploitable","Fields without matchable domain"),r.no_key_fields()));
             }
         });
+        self.card().show(ui,|ui|{
+            ui.heading(self.tr("Limites du rapprochement exact","Exact-match limitations"));
+            ui.label(self.tr("Les formats nationaux, +internationaux et 00 ne sont pas convertis. La casse de la partie locale des e-mails est conservée. Aucun espace n'est supprimé en bord de cellule.",
+                "National, +international and 00 phone forms are not converted. Email local-part case is preserved. Leading and trailing whitespace is not trimmed."));
+            ui.label(self.tr("Deux représentations valides d'une même donnée peuvent ne pas correspondre, même avec une couverture complète.",
+                "Two valid representations of the same value may not match, even with complete coverage."));
+        });
         if let Some(view)=summary(&result){
         ui.columns(3,|cols|{
             self.card().show(&mut cols[0],|ui|{ui.label(self.tr("Lignes analysées","Rows scanned"));ui.label(RichText::new(view.rows.to_string()).size(30.).strong());});

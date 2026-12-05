@@ -20,4 +20,5 @@ jobs:
       - run: cargo +${{ matrix.rust }} build
       - run: git diff --exit-code -- Cargo.lock
       - run: cargo +${{ matrix.rust }} test --locked
+      - run: cargo +${{ matrix.rust }} test --locked --features qualification-pii-v1
       - run: cargo +${{ matrix.rust }} run --locked -- inspect-csv examples/customers.csv semicolon

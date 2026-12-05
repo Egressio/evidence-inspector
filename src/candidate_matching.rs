@@ -66,8 +66,19 @@ fn kind(s:&str)->Kind {
         _=>unreachable!("validated payload kind"),
     }
 }
-fn supported_hash(d:&Domain)->bool{
-    d.key.hash_version=="test-only" && d.detector=="test-only" && d.normalization=="test-only"
+/// Proposed exact shared registry. Never treat a detector label as a
+/// hash algorithm identifier or accept an arbitrary caller-supplied tuple.
+pub const PII_V1: &str = "pii-v1";
+pub const PII_V1_HASH: &str = "blake3-keyed-128-v1";
+
+pub fn is_pii_v1(p:Profile<'_>)->bool {
+    p.detector == PII_V1 && p.normalization == PII_V1 && p.hash == PII_V1_HASH
+}
+
+fn supported_profile(wire:crate::wire_profile::WireProfile,p:Profile<'_>)->bool{
+    let fictional=p.hash=="test-only" && p.detector=="test-only" && p.normalization=="test-only";
+    fictional || (cfg!(feature="qualification-pii-v1")
+        && wire==crate::wire_profile::WireProfile::XWingV2 && is_pii_v1(p))
 }
 impl Domain {
     fn profile(&self)->Profile<'_>{
@@ -130,10 +141,10 @@ pub struct StructuralIndex {
     data: IndexData,
 }
 struct IndexData {
+    wire: crate::wire_profile::WireProfile,
     keys: BTreeMap<KeyIdentity,Zeroizing<[u8;32]>>,
     profiles: BTreeSet<Domain>,
     domains: BTreeMap<Domain,Fingerprints>,
-    pending: Vec<(Domain,SensitiveFingerprint,Hit)>,
 }
 
 /// This entry point intentionally says "structural"; the candidate crypto
@@ -143,22 +154,21 @@ pub fn prepare_structural_candidate(candidates:&[payload::Candidate<'_>])->Resul
     if p.records.len()>MAX_RECORDS {return Err(Error::Limit);}
     let mut profiles=BTreeSet::new();
     let mut domains:BTreeMap<Domain,Fingerprints>=BTreeMap::new();
-    let mut pending=Vec::new();
+    let wire=p.identity.wire_profile();
     for (record_id,r,matchable) in p.records {
         let domain=Domain{key:r.identity,detector:r.detector,normalization:r.normalization};
         // The engine, not a caller-supplied normalizer, selects the hash.
-        // Only the fictional registry is qualified here; future real profiles
-        // must be registered explicitly alongside their exact algorithm.
-        if !supported_hash(&domain){return Err(Error::Profile);}
+        // Real profile only in explicitly enabled hybrid qualification.
+        if !supported_profile(wire,domain.profile()){return Err(Error::Profile);}
         profiles.insert(domain.clone());
         if profiles.len()>MAX_DOMAINS{return Err(Error::Limit);}
         let h=Hit{artifact:1,record_id,observed_ms:r.observed_ms,outcomes:outcome(&r.outcome)};
         if matchable {
             if !p.keys.contains_key(&domain.key){return Err(Error::Adapter);}
             domains.entry(domain).or_default().entry(r.fingerprint).or_default().push(h);
-        }else{pending.push((domain,r.fingerprint,h));}
+        } // Missing-key observations retain their signed coverage counts only.
     }
-    Ok(StructuralIndex{identity:p.identity,coverage:p.summary,data:IndexData{keys:p.keys,profiles,domains,pending}})
+    Ok(StructuralIndex{identity:p.identity,coverage:p.summary,data:IndexData{wire,keys:p.keys,profiles,domains}})
 }
 
 /// A metadata-only selected artifact with authenticated unavailable chunks
@@ -168,7 +178,7 @@ pub fn prepare_structural_candidate(candidates:&[payload::Candidate<'_>])->Resul
 pub fn prepare_empty_structural_candidate(identity:&ArtifactIdentity)->StructuralIndex{
     StructuralIndex{identity:identity.clone(),coverage:SyntheticSummary{unique_records:0,records_with_keys:0,
         records_declared_missing_key:0,locally_recovered_key_records:0},data:IndexData{
-        keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new(),pending:Vec::new()}}
+        wire:identity.wire_profile(),keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new()}}
 }
 
 /// Completed candidate computation only. Does not claim current service
@@ -223,9 +233,9 @@ impl StructuralSelection {
         let tenant=indices[0].identity.tenant().to_owned();
         let wire=indices[0].identity.wire_profile();
         let mut artifacts:Vec<ArtifactSummary>=Vec::new();
-        let mut data=IndexData{keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new(),pending:Vec::new()};
+        let mut data=IndexData{wire,keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new()};
         let mut total=0usize;
-            // Cross-artifact missing-key recovery is not authorized by the current
+        // Cross-artifact missing-key recovery is not authorized by the current
         // producer contract. Only locally resolved records enter the selection.
         for index in indices {
             if index.identity.tenant()!=tenant || index.identity.wire_profile()!=wire || artifacts.iter().any(|a|a.identity.artifact()==index.identity.artifact()){
@@ -246,7 +256,6 @@ impl StructuralSelection {
                 }
                 if data.keys.len()>MAX_KEYS{return Err(Error::Limit);}
             }
-            data.pending.extend(index.data.pending.into_iter().map(|(d,f,mut h)|{h.artifact=ordinal;(d,f,h)}));
             data.profiles.extend(index.data.profiles);
             if data.profiles.len()>MAX_DOMAINS{return Err(Error::Limit);}
             for (domain,fingerprints) in index.data.domains {
@@ -260,7 +269,6 @@ impl StructuralSelection {
         // Keep signed missing-key counts unchanged. Do not recover a
         // missing reference from an unrelated artifact, even if its domain
         // is identical. This needs an explicit producer-contract revision.
-        data.pending.clear();
         Ok(Self{artifacts,data})
     }
     pub fn artifacts(&self)->&[ArtifactSummary]{&self.artifacts}
@@ -278,7 +286,7 @@ impl IndexData {
     fn reconcile<R:BufRead>(&self,input:R,delimiter:Delimiter,mapping:&[Mapping],
         adapter:&impl Normalizer,mut cancelled:impl FnMut()->bool,mut progress:impl FnMut(u64))
         ->Result<CandidateReport,Error>{
-        if self.profiles.iter().any(|d|!supported_hash(d)||!adapter.supports(d.profile())) {return Err(Error::Profile);}
+        if self.profiles.iter().any(|d|!supported_profile(self.wire,d.profile())||!adapter.supports(d.profile())) {return Err(Error::Profile);}
         if self.domains.is_empty(){return Err(Error::NoMatchableEvidence);}
         if mapping.is_empty() || mapping.len()>MAX_FIELDS
             || mapping.iter().map(|m|m.column).collect::<BTreeSet<_>>().len()!=mapping.len(){
@@ -464,18 +472,14 @@ mod tests {
     #[test]
     fn declared_gap_is_not_recovered_across_artifacts(){
         let mut a=artifact_index("a","t",7);
-        let (domain,mut fps)=a.data.domains.pop_first().unwrap();
-        let (fp,mut hits)=fps.pop_first().unwrap();
-        a.data.pending.push((domain,fp,hits.pop().unwrap()));a.data.keys.clear();
+        a.data.domains.clear();a.data.keys.clear();
         a.coverage.records_with_keys=0;a.coverage.records_declared_missing_key=1;
         let alone=StructuralSelection::new(vec![a]).unwrap();
         assert_eq!(alone.artifacts()[0].coverage().records_declared_missing_key,1);
         assert_eq!(alone.artifacts()[0].coverage().locally_recovered_key_records,0);
         assert!(matches!(alone.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&FixtureNormalizer,||false,|_|{}),Err(Error::NoMatchableEvidence)));
         let mut a=artifact_index("a","t",7);
-        let (domain,mut fps)=a.data.domains.pop_first().unwrap();
-        let (fp,mut hits)=fps.pop_first().unwrap();
-        a.data.pending.push((domain,fp,hits.pop().unwrap()));a.data.keys.clear();
+        a.data.domains.clear();a.data.keys.clear();
         a.coverage.records_with_keys=0;a.coverage.records_declared_missing_key=1;
         let s=StructuralSelection::new(vec![a,artifact_index("b","t",7)]).unwrap();
         assert_eq!(s.artifacts()[0].coverage().locally_recovered_key_records,0);
@@ -483,6 +487,59 @@ mod tests {
         let report=s.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&FixtureNormalizer,||false,|_|{}).unwrap();
         assert_eq!(report.matches()[0].fields[0].hits.len(),1);
         assert_eq!(report.matches()[0].fields[0].hits.iter().next().unwrap().artifact,2);
+    }
+
+    #[test]
+    fn exact_pii_registry_is_opt_in_hybrid_only(){
+        use crate::wire_profile::WireProfile::*;
+        let p=Profile{detector:PII_V1,normalization:PII_V1,hash:PII_V1_HASH,kind:Kind::Phone};
+        assert!(is_pii_v1(p));
+        assert!(!supported_profile(ClassicalDraft,p));
+        assert_eq!(supported_profile(XWingV2,p),cfg!(feature="qualification-pii-v1"));
+        for changed in [Profile{detector:"pii-v0",..p},Profile{normalization:"pii-v0",..p},Profile{hash:"blake3",..p}]{
+            assert!(!supported_profile(XWingV2,changed));
+        }
+    }
+
+    #[test]
+    fn hybrid_pii_registry_reaches_index_and_matching(){
+        let f:Value=serde_json::from_str(include_str!("../fixtures/synthetic-envelope-v1.json")).unwrap();
+        let decoded=URL_SAFE_NO_PAD.decode(f["manifest_jws"].as_str().unwrap().split('.').nth(1).unwrap()).unwrap();
+        let mut m:Value=serde_json::from_slice(&decoded).unwrap();
+        let mut p=f["payload"].clone();
+        m["profile"]=json!("egressio-evidence-v2");
+        p["binding"]["profile"]=json!("egressio-evidence-v2");
+        m["chunks"][0]["binding"]=p["binding"].clone();
+        m["chunks"][0]["bytes"]=json!("1200");
+        let m=manifest::parse_hybrid_untrusted(&canonical_json::test_encode(&m)).unwrap();
+        p["keys"][0]["hash_version"]=json!(PII_V1_HASH);
+        p["records"][0]["hash_version"]=json!(PII_V1_HASH);
+        p["records"][0]["detector_version"]=json!(PII_V1);
+        p["records"][0]["normalization_version"]=json!(PII_V1);
+        let key:[u8;32]=URL_SAFE_NO_PAD.decode(p["keys"][0]["value_key"].as_str().unwrap()).unwrap().try_into().unwrap();
+        p["records"][0]["fingerprint"]=json!(URL_SAFE_NO_PAD.encode(&blake3::keyed_hash(&key,b"demo-alice").as_bytes()[..16]));
+        let p=canonical_json::test_encode(&p);
+        let result=prepare_structural_candidate(&[payload::Candidate{manifest:&m,sequence:1,plaintext:&p}]);
+        if !cfg!(feature="qualification-pii-v1"){
+            assert!(matches!(result,Err(Error::Profile)));
+            return;
+        }
+        // Deliberately fictional adapter, not an implementation of pii-v1.
+        struct WiringOnly;
+        impl Normalizer for WiringOnly{
+            fn supports(&self,p:Profile<'_>)->bool{is_pii_v1(p)}
+            fn normalize(&self,p:Profile<'_>,cell:&str,out:&mut[u8;MAX_CANONICAL])->Result<usize,InvalidCell>{
+                if !self.supports(p){return Err(InvalidCell);}
+                FixtureNormalizer.normalize(p,cell,out)
+            }
+        }
+        let index=result.unwrap();
+        let mapping=[Mapping{column:0,kind:Kind::Email}];
+        let report=index.reconcile(b"email\ndemo-alice\ndemo-bob\n".as_slice(),Delimiter::Comma,&mapping,&WiringOnly,||false,|_|{}).unwrap();
+        assert_eq!(report.rows(),2);
+        assert_eq!(report.matches().len(),1);
+        assert_eq!(report.matches()[0].row,1);
+        assert!(matches!(index.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&mapping,&FixtureNormalizer,||false,|_|{}),Err(Error::Profile)));
     }
 
 }

@@ -7,6 +7,12 @@ use serde_json::{json,Value};
 use std::{io::{self,Write},path::Path};
 
 const CAP:usize=16*1024*1024;
+const EXACT_MATCH_LIMITS:[&str;4]=[
+    "Exact canonical values only; equivalent representations may not match.",
+    "Phone: no conversion between national, +international and 00 forms.",
+    "Email: local-part case is preserved; only domain case is normalized.",
+    "No whitespace trimming or guessed repair; non-matches do not exclude exposure.",
+];
 const LIMITATION:&str="Candidate build, not a production incident report. No online trust or independent signing timestamp. Non-matches do not establish absence of exposure. Rows are not people.";
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Error{Limit,Encode,NoMatchableEvidence,Target,Publish(demo_reports::Error)}
@@ -64,6 +70,7 @@ fn json_report(run:&RunResult)->Result<Vec<u8>,Error>{
         "status":if matches.is_none(){"no_matchable_evidence"}else if run.partial_coverage(){"partial_coverage"}else{"matched_selection"},
         "partial_coverage":run.partial_coverage(),
         "artifacts":artifacts,"matching":matches,"limitations":LIMITATION,
+        "exact_match_limitations":EXACT_MATCH_LIMITS,
         "latest_server_revision_verified":false});
     let mut out=Bounded(Vec::new());
     serde_json::to_writer_pretty(&mut out,&v).map_err(|e|if e.is_io(){Error::Limit}else{Error::Encode})?;
@@ -77,6 +84,10 @@ fn csv(run:&RunResult)->Result<Vec<u8>,Error>{
     // Normalized CSV: match rows refer to observation groups, whose records
     // are emitted exactly once. No repeated expansion of the join.
     writeln!(out,"summary,,,,,,,,,,,{coverage}").map_err(|_|Error::Limit)?;
+    for line in EXACT_MATCH_LIMITS {
+        // Static explanatory text in the record_id column; distinct row type.
+        writeln!(out,"limitation,,,,,,\"{line}\",,,,,{coverage}").map_err(|_|Error::Limit)?;
+    }
     let mut emitted=std::collections::BTreeSet::new();
     for row in r.matches(){
         for field in &row.fields{
@@ -111,6 +122,7 @@ fn pdf(run:&RunResult)->Result<Vec<u8>,Error>{
         "Non-matches do not establish absence of exposure.".to_owned(),
         "Counts are rows, not natural persons.".to_owned(),
         "Consult JSON for signed coverage and exact artifact metadata.".to_owned()]);
+    first.extend(EXACT_MATCH_LIMITS.into_iter().map(str::to_owned));
     let mut pages=vec![first];
     for (i,a) in run.artifacts().iter().enumerate(){
         let m=a.metadata();let c=a.local();
