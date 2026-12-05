@@ -1,4 +1,7 @@
-// Shared candidate report formats; no secret values.
+//! Shared bounded candidate report formats for fixed backends.
+//! Never export raw CSV values, fingerprints or keys. No exposure clearance.
+//! Preserve signed capture gaps separately from local matchability and
+//! disclose the limits of the selected detector/normalization profile.
 use crate::workflow::RunResult;
 use base64::{Engine as _,engine::general_purpose::URL_SAFE_NO_PAD};
 use egressio_evidence::demo_reports::{self,Durability,Format};
@@ -6,11 +9,12 @@ use serde_json::{json,Value};
 use std::{io::{self,Write},path::Path};
 
 const CAP:usize=16*1024*1024;
-const EXACT_MATCH_LIMITS:[&str;4]=[
+const EXACT_MATCH_LIMITS:[&str;5]=[
     "Exact canonical values only; equivalent representations may not match.",
     "Phone: no conversion between national, +international and 00 forms.",
     "Email: local-part case is preserved; only domain case is normalized.",
     "No whitespace trimming or guessed repair; non-matches do not exclude exposure.",
+    "pii-v1 uses fixed, non-exhaustive card and IBAN formats; other formats may be missed.",
 ];
 const LIMITATION:&str="Candidate build, not a production incident report. No online trust or independent signing timestamp. Non-matches do not establish absence of exposure. Rows are not people.";
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]

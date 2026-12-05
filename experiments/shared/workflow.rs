@@ -1,4 +1,7 @@
-// Shared candidate workflow; compiled separately for each fixed backend.
+//! Shared candidate workflow compiled separately for each fixed backend.
+//! Every selected artifact is independently authenticated before matching.
+//! Only opaque authenticated indexes are admitted; no profile fallback.
+//! Coverage-only results never establish absence of exposure.
 use crate::{checked_payload::{self,ArtifactMetadata,AuthenticatedCandidateSelection},WorkflowRecipient as Recipient,WORKFLOW_WIRE_PROFILE};
 use egressio_evidence::{
     candidate_matching::{self,CandidateReport,Normalizer},
