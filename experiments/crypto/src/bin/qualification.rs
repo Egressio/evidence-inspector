@@ -14,6 +14,11 @@ fn main()->ExitCode{
     match workflow_reports::write_new(&run,format,target){
         Ok(egressio_evidence::demo_reports::Durability::FileAndDirectory)=>{println!("Synthetic qualification report written and synchronized.");ExitCode::SUCCESS}
         Ok(egressio_evidence::demo_reports::Durability::FileOnly)=>{eprintln!("Report exists, but directory-entry crash durability is unconfirmed.");ExitCode::from(3)}
-        Err(e)=>{eprintln!("Report publication failed: {e:?}. A target may exist after a finalization error.");ExitCode::FAILURE}
+        Err(e @ workflow_reports::Error::Publish(egressio_evidence::demo_reports::Error::PublishedCleanupFailed
+            |egressio_evidence::demo_reports::Error::PublishedDirectorySyncFailed(..)
+            |egressio_evidence::demo_reports::Error::PublishedCleanupAndSyncFailed(..)))=>{
+            eprintln!("Report was published but finalization failed: {e:?}. Inspect the target before retrying.");ExitCode::from(3)
+        }
+        Err(e)=>{eprintln!("Report publication failed: {e:?}.");ExitCode::FAILURE}
     }
 }

@@ -21,6 +21,7 @@ pub mod authenticated_selection;
 
 pub mod local_trust;
 
+#[cfg(any(test, feature = "qualification-backend"))]
 pub mod candidate_matching;
 
 pub mod local_files;

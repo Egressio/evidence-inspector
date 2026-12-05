@@ -64,7 +64,7 @@ fn json_report(run:&RunResult)->Result<Vec<u8>,Error>{
         "status":if matches.is_none(){"no_matchable_evidence"}else if run.partial_coverage(){"partial_coverage"}else{"matched_selection"},
         "partial_coverage":run.partial_coverage(),
         "artifacts":artifacts,"matching":matches,"limitations":LIMITATION,
-        "highest_selected_revision_is_not_latest_server_revision":true});
+        "latest_server_revision_verified":false});
     let mut out=Bounded(Vec::new());
     serde_json::to_writer_pretty(&mut out,&v).map_err(|e|if e.is_io(){Error::Limit}else{Error::Encode})?;
     Ok(out.0)

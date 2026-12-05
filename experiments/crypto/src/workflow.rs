@@ -2,9 +2,9 @@
 //! reconcile with an explicitly supplied profile adapter, then retain only
 //! report metadata and row references. No network, runtime profile guessing,
 //! production trust bootstrap or automatic output.
-use crate::{checked_payload::{self,ArtifactMetadata},recipient::Recipient};
+use crate::{checked_payload::{self,ArtifactMetadata,AuthenticatedCandidateSelection},recipient::Recipient};
 use egressio_evidence::{
-    candidate_matching::{self,CandidateReport,StructuralSelection,Normalizer},
+    candidate_matching::{self,CandidateReport,Normalizer},
     csv_input::Delimiter,
     demo_reconciliation::Mapping,
     payload::SyntheticSummary,
@@ -92,12 +92,13 @@ pub fn reconcile<R:BufRead>(
         if total_records>100_000{return Err(Error::Limit);}
         let local=SyntheticSummary{unique_records:c.unique_records,records_with_keys:c.records_with_keys,
             records_declared_missing_key:c.records_declared_missing_key,locally_recovered_key_records:c.locally_recovered_key_records};
-        reports.push(ArtifactResult{metadata:checked.metadata,local});
-        indices.push(checked.index);
+        let (index,metadata)=checked.into_parts();
+        reports.push(ArtifactResult{metadata,local});
+        indices.push(index);
     }
     progress(Progress::Verifying{completed:artifacts.len(),total:artifacts.len()});
     if cancelled(){return Err(Error::Cancelled);}
-    let selection=StructuralSelection::new(indices).map_err(Error::Match)?;
+    let selection=AuthenticatedCandidateSelection::new(indices).map_err(Error::Match)?;
     for (r,a) in reports.iter_mut().zip(selection.artifacts()){
         let c=a.coverage();
         r.local=SyntheticSummary{unique_records:c.unique_records,records_with_keys:c.records_with_keys,

@@ -225,7 +225,8 @@ impl StructuralSelection {
         let mut artifacts:Vec<ArtifactSummary>=Vec::new();
         let mut data=IndexData{keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new(),pending:Vec::new()};
         let mut total=0usize;
-        let mut origins:BTreeMap<KeyIdentity,BTreeSet<usize>>=BTreeMap::new();
+            // Cross-artifact missing-key recovery is not authorized by the current
+        // producer contract. Only locally resolved records enter the selection.
         for index in indices {
             if index.identity.tenant()!=tenant || index.identity.wire_profile()!=wire || artifacts.iter().any(|a|a.identity.artifact()==index.identity.artifact()){
                 return Err(Error::Selection);
@@ -237,7 +238,6 @@ impl StructuralSelection {
             // The common tenant and full recorded domain select a single
             // value key. Conflicting copies are never resolved by guessing.
             for (identity,key) in index.data.keys {
-                origins.entry(identity.clone()).or_default().insert(ordinal);
                 if let Some(old)=data.keys.get(&identity){
                     if old[..]!=key[..]{return Err(Error::ConflictingKey);}
                 }else{
@@ -257,16 +257,10 @@ impl StructuralSelection {
                 }
             }
         }
-        // Key references are artifact-local. Recover only a declared gap
-        // using a full identity supplied by a DIFFERENT selected artifact;
-        // the signed original coverage remains in the per-revision metadata.
-        for (domain,fp,hit) in std::mem::take(&mut data.pending){
-            if origins.get(&domain.key).is_some_and(|s|s.iter().any(|&a|a!=hit.artifact)){
-                let c=&mut artifacts[hit.artifact-1].coverage;
-                c.records_declared_missing_key-=1;c.records_with_keys+=1;c.locally_recovered_key_records+=1;
-                data.domains.entry(domain).or_default().entry(fp).or_default().push(hit);
-            }
-        }
+        // Keep signed missing-key counts unchanged. Do not recover a
+        // missing reference from an unrelated artifact, even if its domain
+        // is identical. This needs an explicit producer-contract revision.
+        data.pending.clear();
         Ok(Self{artifacts,data})
     }
     pub fn artifacts(&self)->&[ArtifactSummary]{&self.artifacts}
@@ -466,17 +460,27 @@ mod tests {
         assert!(matches!(a.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&Permissive,||false,|_|{}),Err(Error::Profile)));
     }
     #[test]
-    fn declared_gap_recovers_only_from_another_artifact_with_exact_identity(){
+    fn declared_gap_is_not_recovered_across_artifacts(){
+        let mut a=artifact_index("a","t",7);
+        let (domain,mut fps)=a.data.domains.pop_first().unwrap();
+        let (fp,mut hits)=fps.pop_first().unwrap();
+        a.data.pending.push((domain,fp,hits.pop().unwrap()));a.data.keys.clear();
+        a.coverage.records_with_keys=0;a.coverage.records_declared_missing_key=1;
+        let alone=StructuralSelection::new(vec![a]).unwrap();
+        assert_eq!(alone.artifacts()[0].coverage().records_declared_missing_key,1);
+        assert_eq!(alone.artifacts()[0].coverage().locally_recovered_key_records,0);
+        assert!(matches!(alone.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&FixtureNormalizer,||false,|_|{}),Err(Error::NoMatchableEvidence)));
         let mut a=artifact_index("a","t",7);
         let (domain,mut fps)=a.data.domains.pop_first().unwrap();
         let (fp,mut hits)=fps.pop_first().unwrap();
         a.data.pending.push((domain,fp,hits.pop().unwrap()));a.data.keys.clear();
         a.coverage.records_with_keys=0;a.coverage.records_declared_missing_key=1;
         let s=StructuralSelection::new(vec![a,artifact_index("b","t",7)]).unwrap();
-        assert_eq!(s.artifacts()[0].coverage().locally_recovered_key_records,1);
-        assert_eq!(s.artifacts()[0].coverage().records_declared_missing_key,0);
+        assert_eq!(s.artifacts()[0].coverage().locally_recovered_key_records,0);
+        assert_eq!(s.artifacts()[0].coverage().records_declared_missing_key,1);
         let report=s.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&FixtureNormalizer,||false,|_|{}).unwrap();
-        assert_eq!(report.matches()[0].fields[0].hits.len(),2);
+        assert_eq!(report.matches()[0].fields[0].hits.len(),1);
+        assert_eq!(report.matches()[0].fields[0].hits.iter().next().unwrap().artifact,2);
     }
 
 }
