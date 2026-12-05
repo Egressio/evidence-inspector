@@ -10,17 +10,17 @@ license = "Apache-2.0"
 egressio-evidence = { path = "../.." }
 hpke = { version = "=0.13.0", default-features = false, features = ["alloc", "x25519"] }
 age = { version = "=0.12.1", default-features = false }
-zeroize = "1"
-base64 = "0.21.7"
-serde_json = "1.0.134"
-rand_core = { version = "0.9", features = ["os_rng"] }
+zeroize = "=1.9.2"
+base64 = "=0.21.7"
+serde_json = { version = "=1.0.154", optional = true }
+rand_core = { version = "=0.9.5", features = ["os_rng"] }
 sha2 = "=0.10.9"
 
 blake3 = { version = "=1.8.8", optional = true }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"], optional = true }
 
 [features]
-qualification-demo = ["dep:blake3", "dep:ed25519-dalek"]
+qualification-demo = ["dep:blake3", "dep:ed25519-dalek", "dep:serde_json"]
 
 [[bin]]
 name = "evidence-qualification"
@@ -28,6 +28,7 @@ path = "src/bin/qualification.rs"
 required-features = ["qualification-demo"]
 
 [dev-dependencies]
+serde_json = "=1.0.154"
 blake3 = "=1.8.8"
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
 

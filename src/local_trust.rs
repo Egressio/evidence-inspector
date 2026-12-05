@@ -13,24 +13,35 @@ const PENDING: &str = ".status-pending.tmp";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error { Io, InvalidDirectory, Busy, InvalidEntry, Limit, MissingState, Trust(signature_verification::Error), Publish }
 
-/// Exclusive lock for a caller-controlled local directory. A stale lock is
-/// deliberately not ignored; recovery requires an operator to establish
-/// that no other process is active. No automatic reinitialization.
-struct Lock(PathBuf);
-impl Drop for Lock {
-    fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
-}
+/// Keep a stable lock inode/name. The OS releases the lock on process exit
+/// (including crash), so an existing lock file is NOT a stale lock.
+/// Do not unlink it: that could split exclusion across two handles.
+struct Lock { _file:fs::File }
 
 fn lock(dir: &Path) -> Result<Lock, Error> {
     if !fs::symlink_metadata(dir).map_err(|_| Error::Io)?.is_dir() {
         return Err(Error::InvalidDirectory);
     }
-    let path = dir.join(".lock");
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-    options.open(&path).map_err(|e| if e.kind()==std::io::ErrorKind::AlreadyExists {Error::Busy} else {Error::Io})?;
-    Ok(Lock(path))
+    let path=dir.join(".lock");
+    match fs::symlink_metadata(&path){
+        Ok(m) if !m.is_file()=>return Err(Error::InvalidEntry),
+        Ok(_)=>(),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+        Err(_)=>return Err(Error::Io),
+    }
+    let mut options=OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]{
+        use std::os::unix::fs::OpenOptionsExt;
+        use nix::fcntl::OFlag;
+        options.mode(0o600).custom_flags((OFlag::O_NOFOLLOW|OFlag::O_NONBLOCK|OFlag::O_NOCTTY).bits());
+    }
+    let file=options.open(&path).map_err(|_|Error::Io)?;
+    if !file.metadata().map_err(|_|Error::Io)?.is_file(){return Err(Error::InvalidEntry);}
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|e|{
+        if e.raw_os_error()==fs2::lock_contended_error().raw_os_error(){Error::Busy}else{Error::Io}
+    })?;
+    Ok(Lock{_file:file})
 }
 fn read_status(path: &Path) -> Result<Vec<u8>, Error> {
     let meta=fs::symlink_metadata(path).map_err(|_| Error::Io)?;
@@ -70,10 +81,41 @@ fn replace_checkpoint(dir:&Path,wire:&[u8])->Result<(),Error>{
     let mut file=opts.open(&temp).map_err(|_|Error::Publish)?;
     file.write_all(wire).and_then(|()|file.sync_all()).map_err(|_|Error::Publish)?;
     drop(file);
-    fs::rename(&temp,dir.join(CURRENT)).map_err(|_|Error::Publish)?;
+    publish_pending(dir)
+}
+fn publish_pending(dir:&Path)->Result<(),Error>{
+    fs::rename(dir.join(PENDING),dir.join(CURRENT)).map_err(|_|Error::Publish)?;
     #[cfg(unix)] {fs::File::open(dir).and_then(|d|d.sync_all()).map_err(|_|Error::Publish)?;}
     // Windows directory-entry crash durability is not qualified.
     Ok(())
+}
+fn recover_pending(dir:&Path,trust:&mut CandidateTrust)->Result<(),Error>{
+    let path=dir.join(PENDING);
+    match fs::symlink_metadata(&path){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(()),
+        Ok(m) if m.is_file()=>(),
+        Ok(_)=>return Err(Error::InvalidEntry),
+        Err(_)=>return Err(Error::Io),
+    }
+    let wire=match read_status(&path){
+        Ok(wire)=>wire,
+        Err(Error::Limit)=>return clear_pending(dir), // empty/incomplete uncommitted write
+        Err(e)=>return Err(e),
+    };
+    // A fully signed pending update that passes monotonic validation is
+    // finished, not discarded. An interrupted, unauthenticated write never
+    // became a committed status. An authenticated rollback/conflict fails.
+    match trust.check_update(&wire){
+        Ok(seq) if seq==trust.status_sequence()=>clear_pending(dir),
+        Ok(_)=>{
+            let file=OpenOptions::new().read(true).write(true).open(&path).map_err(|_|Error::Publish)?;
+            file.sync_all().map_err(|_|Error::Publish)?;drop(file);
+            publish_pending(dir)?;
+            trust.advance_status(&wire).map_err(Error::Trust)
+        }
+        Err(e @ (signature_verification::Error::StatusRollback|signature_verification::Error::StatusConflict))=>Err(Error::Trust(e)),
+        Err(_)=>clear_pending(dir),
+    }
 }
 
 fn new_trust(root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64,wire:WireProfile)->Result<CandidateTrust,Error>{
@@ -136,9 +178,8 @@ impl LocalTrust {
         let current=dir.join(CURRENT);
         if !current.exists(){return Err(Error::MissingState);}
         let installed=read_status(&current)?;
-        let trust=new_trust(root,kid,&installed,1,wire_profile)?;
-        // Only discard pending bytes after verifying the committed state.
-        clear_pending(dir)?;
+        let mut trust=new_trust(root,kid,&installed,1,wire_profile)?;
+        recover_pending(dir,&mut trust)?;
         let mut out=Self{directory:dir.to_owned(),_lock:guard,trust,poisoned:false};
         // A release baseline below the installed sequence must be a valid
         // ancestor (revocation subset and non-regressing signed issue time).
@@ -205,9 +246,16 @@ mod tests {
         drop(reopened);
         assert!(LocalTrust::open(&dir,&jwk,&kid,&status(3,false),3).is_err());
         fs::write(dir.join(PENDING),b"crashed write").unwrap();
-        let mut reopened=LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).unwrap();
+        let reopened=LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).unwrap();
         assert!(!dir.join(PENDING).exists());
-        for seq in 3..=260 {reopened.install(&status(seq,true)).unwrap();}
+        fs::write(dir.join(PENDING),status(3,true)).unwrap();
+        drop(reopened);
+        // A crash leaves the lock file and a complete signed pending update.
+        // The next process acquires the OS lock and commits that update.
+        assert!(dir.join(".lock").exists());
+        let mut reopened=LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).unwrap();
+        assert_eq!(reopened.trust().unwrap().status_sequence(),3);
+        for seq in 4..=260 {reopened.install(&status(seq,true)).unwrap();}
         assert_eq!(reopened.trust().unwrap().status_sequence(),260);
         drop(reopened);
         let reopened=LocalTrust::open(&dir,&jwk,&kid,&status(261,true),261).unwrap();
@@ -219,6 +267,17 @@ mod tests {
         assert!(LocalTrust::open(&dir,&jwk,&kid,&status(261,true),261).is_ok());
         fs::write(dir.join(CURRENT),b"corrupt").unwrap();
         assert!(LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+        let hybrid_status=|seq:u64|{
+            let h=json!({"alg":"Ed25519","kid":URL_SAFE_NO_PAD.encode(kid),"typ":"egressio-evidence-status-v2"});
+            let p=json!({"profile":"egressio-evidence-v2","root_kid":URL_SAFE_NO_PAD.encode(kid),"sequence":seq.to_string(),"issued_ms":seq.to_string(),"revoked_signer_kids":[]});
+            let input=format!("{}.{}",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&h).unwrap()),URL_SAFE_NO_PAD.encode(serde_json::to_vec(&p).unwrap()));
+            format!("{}.{}",input,URL_SAFE_NO_PAD.encode(root.sign(input.as_bytes()).to_bytes())).into_bytes()
+        };
+        let h=LocalTrust::initialize_hybrid(&dir,&jwk,&kid,&hybrid_status(1),1).unwrap();drop(h);
+        assert!(LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).is_err());
+        let h=LocalTrust::open_hybrid(&dir,&jwk,&kid,&hybrid_status(1),1).unwrap();
+        assert_eq!(h.trust().unwrap().wire_profile(),WireProfile::XWingV2);drop(h);
         fs::remove_dir_all(dir).unwrap();
     }
 }
