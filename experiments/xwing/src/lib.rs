@@ -1,6 +1,7 @@
 //! Hybrid recipient and bounded encrypted seed-file qualification.
 //! Not linked to the distributed client. No public raw decryption API.
-//! Synthetic qualification only, until the v2 authenticated workflow is wired.
+//! Synthetic qualification only; real-data imports remain disabled.
+pub mod checked_payload;
 use age::secrecy::SecretString;
 use base64::{Engine as _, engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD}};
 use hpke::{Deserializable, Serializable, Kem as KemTrait, kem::XWing};
@@ -89,10 +90,8 @@ impl Recipient {
         Self::unlock_with_bounds(file, tenant, passphrase, MIN_WORK, MAX_WORK)
     }
 
-    // Test-only primitive; future production opening must consume an
-    // authenticated v2 descriptor/challenge, never arbitrary caller AAD.
-    #[cfg(test)]
-    fn open_for_test(&self, body: &[u8], aad: &[u8], purpose: Purpose) -> Result<Zeroizing<Vec<u8>>, Error> {
+    // Private primitive. Callers must authenticate the v2 descriptor or challenge first.
+    fn open_domain(&self, body: &[u8], aad: &[u8], purpose: Purpose) -> Result<Zeroizing<Vec<u8>>, Error> {
         use hpke::{aead::{AeadTag, ChaCha20Poly1305}, inout::InOutBuf, kdf::HkdfSha256, OpModeR};
         if !body_length_valid(body.len(), purpose) { return Err(Error::Limit); }
         let (enc, ct) = body.split_at(ENCAP_BYTES);
@@ -110,6 +109,48 @@ impl Recipient {
         ctx.open_inout_detached(InOutBuf::from(plaintext.as_mut_slice()), aad, &tag)
             .map_err(|_| Error::Decrypt)?;
         Ok(plaintext)
+    }
+
+    fn open_chunk(&self, body:&[u8], aad:&[u8])->Result<Zeroizing<Vec<u8>>,Error>{
+        self.open_domain(body,aad,Purpose::Chunk)
+    }
+
+    /// Candidate challenge response, only after signature/purpose checks.
+    /// No generic plaintext returned; submit manually to the authenticated
+    /// console. The server alone can activate an enrollment.
+    pub fn answer_challenge(
+        &self, trust: &egressio_evidence::signature_verification::CandidateTrust,
+        expected: &egressio_evidence::signature_verification::ExpectedEnrollment<'_>,
+        wrapper: &[u8], now_ms: u64,
+    ) -> Result<Zeroizing<String>, Error> {
+        if wrapper.len() > 32 * 1024 { return Err(Error::Limit); }
+        // Exact JCS wrapper with two unescaped ASCII compact JWS strings.
+        // The general JSON string cap is 4 KiB, not the wrapper's 32 KiB.
+        let text=std::str::from_utf8(wrapper).map_err(|_| Error::Payload)?;
+        let text=text.strip_prefix(r#"{"certificate":""#).ok_or(Error::Payload)?;
+        let (certificate,challenge)=text.split_once(r#"","challenge":""#).ok_or(Error::Payload)?;
+        let challenge=challenge.strip_suffix(r#""}"#).ok_or(Error::Payload)?;
+        let jws=|s:&str|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'));
+        if !jws(certificate)||!jws(challenge){return Err(Error::Payload);}
+        if certificate.len()>16*1024{return Err(Error::Limit);}
+        let checked = trust.verify_hybrid_challenge(certificate.as_bytes(),challenge.as_bytes(),expected,now_ms)
+            .map_err(|_| Error::Payload)?;
+        if checked.tenant() != self.tenant || checked.recipient_kid() != &self.kid() {
+            return Err(Error::Key);
+        }
+        let mut body = [0u8;CHALLENGE_BODY_BYTES];
+        body[..ENCAP_BYTES].copy_from_slice(checked.enc());
+        body[ENCAP_BYTES..].copy_from_slice(checked.ciphertext());
+        let answer = self.open_domain(&body, checked.aad(), Purpose::Challenge)?;
+        if answer.len() != 32 { return Err(Error::Payload); }
+        // Every identifier has already passed the strict ASCII ID grammar.
+        // Canonical sorted keys; do not materialize the answer in a JSON tree.
+        let mut response = Zeroizing::new(String::with_capacity(1024));
+        response.push_str(r#"{"answer":""#);
+        URL_SAFE_NO_PAD.encode_string(answer.as_slice(), &mut *response);
+        response.push_str(&format!(r#"","challenge_id":"{}","enrollment_id":"{}","profile":"egressio-evidence-v2","recipient_kid":"{}","tenant":"{}"}}"#,
+            checked.challenge_id(), checked.enrollment_id(), URL_SAFE_NO_PAD.encode(self.kid()), self.tenant));
+        Ok(response)
     }
 
     fn encode_plaintext(&self) -> Zeroizing<String> {
@@ -308,22 +349,22 @@ mod tests {
         let answer = [0x73;32];
         let body = seal(&r, &answer, aad, Purpose::Challenge);
         assert_eq!(body.len(), CHALLENGE_BODY_BYTES);
-        assert_eq!(r.open_for_test(&body,aad,Purpose::Challenge).unwrap().as_slice(),answer);
-        assert!(r.open_for_test(&body,aad,Purpose::Chunk).is_err());
-        assert!(wrong.open_for_test(&body,aad,Purpose::Challenge).is_err());
-        assert!(r.open_for_test(&body,b"wrong",Purpose::Challenge).is_err());
+        assert_eq!(r.open_domain(&body,aad,Purpose::Challenge).unwrap().as_slice(),answer);
+        assert!(r.open_domain(&body,aad,Purpose::Chunk).is_err());
+        assert!(wrong.open_domain(&body,aad,Purpose::Challenge).is_err());
+        assert!(r.open_domain(&body,b"wrong",Purpose::Challenge).is_err());
         let second = seal(&r,&answer,aad,Purpose::Challenge);
         assert_ne!(body,second);
         for at in [0,1088,1119,body.len()-1] {
             let mut bad = body.clone(); bad[at] ^= 1;
-            assert!(r.open_for_test(&bad,aad,Purpose::Challenge).is_err());
+            assert!(r.open_domain(&bad,aad,Purpose::Challenge).is_err());
         }
         let mut zero = body.clone(); zero[1088..1120].fill(0);
-        assert!(r.open_for_test(&zero,aad,Purpose::Challenge).is_err());
+        assert!(r.open_domain(&zero,aad,Purpose::Challenge).is_err());
         let chunk = seal(&r,b"synthetic records-v2",aad,Purpose::Chunk);
         assert_eq!(chunk.len(), CHUNK_OVERHEAD + 20);
-        assert_eq!(r.open_for_test(&chunk,aad,Purpose::Chunk).unwrap().as_slice(),b"synthetic records-v2");
-        assert!(r.open_for_test(&[0;80],aad,Purpose::Challenge).is_err());
+        assert_eq!(r.open_domain(&chunk,aad,Purpose::Chunk).unwrap().as_slice(),b"synthetic records-v2");
+        assert!(r.open_domain(&[0;80],aad,Purpose::Challenge).is_err());
         assert!(!body_length_valid(CHUNK_OVERHEAD,Purpose::Chunk));
         assert!(body_length_valid(MAX_BODY,Purpose::Chunk));
         assert!(!body_length_valid(MAX_BODY+1,Purpose::Chunk));
@@ -337,7 +378,7 @@ mod tests {
         let restored = Recipient::unlock_with_bounds(&file,"test-tenant",pass(),4,4).unwrap();
         assert_eq!(restored.kid(),r.kid());
         let body = seal(&r,b"synthetic",b"aad",Purpose::Chunk);
-        assert_eq!(restored.open_for_test(&body,b"aad",Purpose::Chunk).unwrap().as_slice(),b"synthetic");
+        assert_eq!(restored.open_domain(&body,b"aad",Purpose::Chunk).unwrap().as_slice(),b"synthetic");
         assert!(Recipient::unlock_with_bounds(&file,"other",pass(),4,4).is_err());
         assert!(Recipient::unlock_with_bounds(&file,"test-tenant",SecretString::from("wrong".to_owned()),4,4).is_err());
         let mut tampered=file.clone(); *tampered.last_mut().unwrap() ^= 1;
