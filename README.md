@@ -2,7 +2,7 @@
 
 Open-source, offline forensic tool for verifying encrypted incident evidence produced by Egressio and identifying exposed personal data without uploading customer records.
 
-**Development only — use synthetic data.** The current increments validate local CSV structure, binary framing, canonical JSON/JWS and candidate certified signatures. No production trust store, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
+**Development only — use synthetic data.** Candidate libraries implement signature verification, HPKE opening, key generation and encrypted storage, local trust persistence, exact CSV reconciliation and reports. The native/CLI qualification frontend still exercises the historical fictional v1 flow. The proposed production wire profile is hybrid X-Wing v2; independent interoperability, backend and normalizer approval and real-input UI remain gates. No production trust or exposure clearance is established. Owned buffers are wiped best effort; age/serde/library/OS/compiler copies are not guaranteed erased.
 
 ## Run
 
@@ -27,7 +27,7 @@ Choose `comma` or `semicolon` explicitly. A structurally valid one-column file p
 
 ## Implementation sequence
 
-The proposed `egressio-evidence-v1` compatibility profile is owned by the Egressio producer repository. This repository contains the client implementation and [synthetic interoperability fixtures](fixtures/README.md), not normative contracts, architecture decisions or qualification policy. For independent review of the development baseline, the [historical v1 draft at 9e5a01c](https://github.com/Egressio/evidence-inspector/blob/9e5a01c7b4f7b6183e0a0c0841fccaa4c1a4d2fb/docs/ei0-wire-profile-v1.md) remains publicly accessible. It is a non-normative snapshot, not the current producer contract or an approved compatibility revision. The current normative contract is maintained privately, so third parties cannot independently verify every subsequent contract change from this repository alone. The draft profile and backend are not production-approved. The CSV validator does not consume evidence files yet. A released client will identify the approved producer profile revision in its compatibility metadata.
+The hybrid `egressio-evidence-v2` target profile (producer #171) and historical `egressio-evidence-v1` draft are owned by the Egressio producer repository. This repository contains the client implementation and [synthetic interoperability fixtures](fixtures/README.md), not normative contracts, architecture decisions or qualification policy. For independent review of the development baseline, the [historical v1 draft at 9e5a01c](https://github.com/Egressio/evidence-inspector/blob/9e5a01c7b4f7b6183e0a0c0841fccaa4c1a4d2fb/docs/ei0-wire-profile-v1.md) remains publicly accessible. It is a non-normative snapshot, not the current producer contract or an approved compatibility revision. The current normative contract is maintained privately, so third parties cannot independently verify every subsequent contract change from this repository alone. The draft profile and backend are not production-approved. The CSV validator does not consume evidence files yet. A released client will identify the approved producer profile revision in its compatibility metadata.
 
 ### Evidence framing (library only)
 
@@ -47,7 +47,9 @@ The provisional planner accepts at most 32 selected revisions of one artifact (a
 
 ### Synthetic payload consistency (library only)
 
-`payload::validate_synthetic` checks proposed plaintext binding equality, field sets, key reference/epoch identity, record conflicts, observation intervals and canonical truncated IP prefixes across synthetic chunks of one artifact. It rejects differing plaintext or immutable descriptors for the same chunk sequence, and rejects epoch keys without a referenced record in their own payload (cross-chunk recovery from a legitimately referenced key remains allowed). It distinguishes missing keys declared in candidate coverage from undeclared omissions and local recovery; it does not authenticate coverage or count matches. No real plaintext should enter this development code: JSON and key buffers are not yet qualified for secret-memory handling, version registry and crypto verification remain open. No new dependency.
+The current draft payload schema is `records-v2` (outer evidence profile remains v1). The client expects only domain-bound derived `value_key` bytes; it does not accept parent epoch secrets, `records-v1` bindings or legacy `missing_epoch_key` coverage. The updated fixture uses synthetic keys only.
+
+`payload::validate_synthetic` checks proposed plaintext binding equality, field sets, full derived-key reference/domain identity (site, kind, hash version, authority, generation and epoch), record conflicts, observation intervals and canonical truncated IP prefixes across synthetic chunks of one artifact. It rejects differing plaintext or immutable descriptors for the same chunk sequence, and rejects derived value keys without a referenced record in their own payload (cross-chunk recovery from a legitimately referenced key remains allowed). It distinguishes missing keys declared in candidate coverage from undeclared omissions and local recovery; it does not authenticate coverage or count matches. No real plaintext should enter this development code: JSON and key buffers are not yet qualified for secret-memory handling, version registry and crypto verification remain open. No new dependency.
 
 ### Independent interoperability fixtures
 
@@ -63,7 +65,7 @@ Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. 
 
 ### EI-2 exact matching foundation (synthetic only)
 
-`demo_reconciliation::run_demo` executes a bounded exact-match index and streaming CSV scan on an embedded fictional dataset. It preserves row identity, deduplicates values within a row, retains outcome flags and synthetic scope provenance, checks mapping at the header and stops on consumer error/cancellation. The fixture-only SHA-256 adapter is explicitly not Egressio PII fingerprinting. No caller-supplied evidence or CSV can reach this demo; a shared licensed producer normalizer/hash adapter, authenticated payload handling and secret-memory qualification are required before real reconciliation.
+`demo_reconciliation::run_demo` executes a bounded exact-match index and streaming CSV scan on an embedded fictional dataset. It preserves row identity, deduplicates values within a row, retains outcome flags and synthetic scope provenance, checks mapping at the header and stops on consumer error/cancellation. The fixture-only SHA-256 adapter is explicitly not Egressio PII fingerprinting. No caller-supplied evidence or CSV can reach this demo; a reviewed minimal scalar normalizer and direct keyed BLAKE3 adapter, authenticated payload handling and secret-memory qualification are required before real reconciliation.
 
 ### EI-3 local reports (synthetic only)
 
@@ -72,3 +74,24 @@ Apache-2.0. Egressio trademarks and logos are not licensed by the code licence. 
 ### EI-3 native desktop (development only)
 
 See [desktop/README.md](desktop/README.md). Native egui uses the shared synthetic reconciliation and report code; real data/key import is disabled. The separate desktop build has its own dependency graph and qualification gates. Unsigned CI artifacts are development builds only.
+
+## End-to-end candidate qualification (fictional data only)
+
+```sh
+cargo +1.85.0 run --manifest-path experiments/crypto/Cargo.toml --locked --features qualification-demo --bin evidence-qualification -- demo-report json /absolute/new/report.json
+cargo +stable run --manifest-path desktop/Cargo.toml --locked --features qualification-demo -- --results
+```
+
+The explicit qualification feature runs a fictional records-v2 reconciliation through signature verification, HPKE opening, direct keyed BLAKE3 matching and the candidate CSV/JSON/PDF reporters. It uses ephemeral demo keys and does not establish production trust or validate the actual pii-v1 normalization tables. It does not import customer files. The existing default development demo remains available. The file workflow is a backend candidate, not an enabled production UI. Real imports remain disabled pending the reviewed minimal scalar adapter and version registry, approved cryptographic profile and trust provisioning, real-input frontend wiring, and platform/integrated qualification. No server integration tests are performed by this demo.
+
+### Trust checkpoint and coverage limitations
+
+The candidate trust store uses a single cumulative signed checkpoint; deletion fails closed, and pending bytes are never trusted without full signature and monotonic status validation. No unbounded append-only status history. Restoring an older valid checkpoint as the same local user remains possible without an independently authenticated non-rollbackable floor; this is not a privileged-only threat. The stable lock file uses the OS advisory/exclusive lock through pinned fs2 0.4.3 (preserves the historical core MSRV); the OS releases it on crash and the file is deliberately not unlinked. A valid monotonic pending snapshot is completed on restart; incomplete unauthenticated writes are discarded, never trusted. Windows directory durability and hostile filesystem handling are not qualified. Reports distinguish partial/selected evidence and do not claim that absence of matches is absence of exposure.
+
+### Candidate authentication boundary
+
+The default core build has no structural matching module. The explicit `qualification-backend` feature exposes the internal structural bridge to the two separately built cryptographic experiments; it is not a production feature or an unforgeable capability across crates. The actual workflow consumes only opaque backend-owned `AuthenticatedCandidateIndex` values through `AuthenticatedCandidateSelection`. Their constructors are private to the shared verified-frame/decryption implementation. A compile-fail test checks that a structural index cannot enter that selection. No generic raw-decryption API. The historical classical backend and the hybrid backend compile the same opening implementation with fixed different profile constants; their authenticated types are not interchangeable.
+
+The current producer contract permits missing-key recovery within a selected artifact only, using the original reference and full identity. Cross-artifact recovery is disabled until explicitly specified; another artifact may independently match the same cell but never fill the first artifact's signed gap. `locally_recovered_key_records` counts only intra-artifact recovery. Reports state that latest server revision has not been verified rather than asserting that the selected revision is stale. fs2 0.4.3 is a pinned cross-platform advisory lock dependency, pending maintenance/security assessment; it does not prevent same-user rollback.
+
+Selection summaries identify exact verified frame bytes with SHA-256 in input order; they are not reusable decryption authorizations. The raw synthetic structural-validation helper in each crypto backend is now compiled for unit tests only. The public file qualification test exercises an actual age work factor 17 and a signed fictional frame, not producer integration. Explicit classical x25519-dalek 2.0.1 zeroize feature is pinned. CLI tests use only generated fictional reports.

@@ -1,11 +1,11 @@
 //! Strict untrusted compact JWS decoding for the proposed v1 profile.
 //! No signature, key authenticity, certificate or trust verification here.
-use crate::canonical_json;
+use crate::{canonical_json,wire_profile::WireProfile};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 use std::fmt;
 
-const PROFILE: &str = "egressio-evidence-v1";
+const PROFILE: &str = WireProfile::ClassicalDraft.name();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObjectKind {
@@ -21,6 +21,14 @@ impl ObjectKind {
             Self::Signer => "egressio-evidence-signer-v1",
             Self::Status => "egressio-evidence-status-v1",
             Self::Challenge => "egressio-evidence-challenge-v1",
+        }
+    }
+    fn hybrid_typ(self)->&'static str {
+        match self{
+            Self::Manifest=>"egressio-evidence-manifest-v2",
+            Self::Signer=>"egressio-evidence-signer-v2",
+            Self::Status=>"egressio-evidence-status-v2",
+            Self::Challenge=>"egressio-evidence-challenge-v2",
         }
     }
     fn max_bytes(self) -> usize {
@@ -97,6 +105,14 @@ pub fn reject_public_fixture_key(kid: &[u8; 32]) -> Result<(), Error> {
 
 pub fn parse_untrusted(input: &[u8], expected: ObjectKind) -> Result<UntrustedJws<'_>, Error> {
     let parsed = parse(input, expected.typ(), PROFILE, expected.max_bytes())?;
+    reject_public_fixture_key(parsed.key_id())?;
+    Ok(parsed)
+}
+
+/// Explicit v2 decoder, with the same known public-fixture-key denial.
+/// Never falls back to the classical draft after an error.
+pub fn parse_hybrid_untrusted(input:&[u8],expected:ObjectKind)->Result<UntrustedJws<'_>,Error>{
+    let parsed=parse(input,expected.hybrid_typ(),WireProfile::XWingV2.name(),expected.max_bytes())?;
     reject_public_fixture_key(parsed.key_id())?;
     Ok(parsed)
 }
@@ -235,6 +251,23 @@ mod tests {
         }
         let input = encoded(&h, r#"{"nested":{"profile":"different"},"profile":"egressio-evidence-v1","z":[null]}"#);
         assert!(parse_untrusted(input.as_bytes(), ObjectKind::Manifest).is_ok());
+    }
+
+    #[test]
+    fn mismatched_wire_type_and_profile_are_refused(){
+        let h=header(ObjectKind::Manifest.hybrid_typ());
+        let bad=encoded(&h,r#"{"profile":"egressio-evidence-v1"}"#);
+        assert_eq!(parse_hybrid_untrusted(bad.as_bytes(),ObjectKind::Manifest).err(),Some(Error::Profile));
+        let old=header(ObjectKind::Manifest.typ());
+        let bad=encoded(&old,r#"{"profile":"egressio-evidence-v2"}"#);
+        assert_eq!(parse_hybrid_untrusted(bad.as_bytes(),ObjectKind::Manifest).err(),Some(Error::Type));
+        let large=encoded(&header(ObjectKind::Signer.hybrid_typ()),&format!(r#"{{"profile":"egressio-evidence-v2","a":"{}","b":"{}"}}"#,"x".repeat(3000),"y".repeat(3000)));
+        assert!(large.len()>4096 && large.len()<ObjectKind::Signer.max_bytes());
+        // Construct the canonical key order for a syntactically valid
+        // large JWS. Actual certificate schema checking is separate.
+        let payload=serde_json::to_string(&serde_json::json!({"profile":"egressio-evidence-v2","a":"x".repeat(3000),"b":"y".repeat(3000)})).unwrap();
+        let large=encoded(&header(ObjectKind::Signer.hybrid_typ()),&payload);
+        assert!(parse_hybrid_untrusted(large.as_bytes(),ObjectKind::Signer).is_ok());
     }
 
 }

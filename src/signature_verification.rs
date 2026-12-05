@@ -5,7 +5,7 @@
 //! bundle may establish that trust. No production roots are installed, no
 //! persistent rollback protection, no decryption or reconciliation here.
 
-use crate::{canonical_json, jws, manifest};
+use crate::{canonical_json, jws, manifest,wire_profile::WireProfile};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::Value;
@@ -35,6 +35,7 @@ pub enum Error {
     UnexpectedChunk,
     BodyLength,
     BodyDigest,
+    WrongWireProfile,
 }
 
 impl From<jws::Error> for Error {
@@ -76,6 +77,7 @@ fn key_from_bytes(bytes: &[u8; 32]) -> Result<VerifyingKey, Error> {
 #[derive(Clone, Copy)]
 enum Mode {
     Candidate,
+    Hybrid,
     #[cfg(test)]
     Fixture,
 }
@@ -84,14 +86,19 @@ impl Mode {
     fn parse(self, wire: &[u8], kind: jws::ObjectKind) -> Result<jws::UntrustedJws<'_>, Error> {
         match self {
             Self::Candidate => Ok(jws::parse_untrusted(wire, kind)?),
+            Self::Hybrid => Ok(jws::parse_hybrid_untrusted(wire,kind)?),
             #[cfg(test)]
             Self::Fixture => Ok(jws::parse_fixture(wire, kind)?),
         }
     }
 
+    fn wire(self)->WireProfile{
+        match self{Self::Hybrid=>WireProfile::XWingV2,_=>WireProfile::ClassicalDraft}
+    }
+
     fn key_allowed(self, kid: &[u8; 32]) -> Result<(), Error> {
         match self {
-            Self::Candidate => Ok(jws::reject_public_fixture_key(kid)?),
+            Self::Candidate | Self::Hybrid => Ok(jws::reject_public_fixture_key(kid)?),
             #[cfg(test)]
             Self::Fixture => Ok(()),
         }
@@ -174,6 +181,7 @@ impl Status {
 
 /// Independent expected identity from the authenticated console, not copied
 /// from the incoming bundle by the verifier. All fields are exact matches.
+#[derive(Clone,Copy)]
 pub struct ExpectedArtifact<'a> {
     pub tenant: &'a str,
     pub site: &'a str,
@@ -221,6 +229,11 @@ impl CandidateTrust {
         Self::new(root_jwk, expected_kid, baseline_status, minimum_sequence, Mode::Candidate)
     }
 
+    /// Explicit hybrid-only trust namespace; no classical fallback.
+    pub fn from_independent_hybrid_root(root_jwk:&[u8],expected_kid:&[u8;32],baseline_status:&[u8],minimum_sequence:u64)->Result<Self,Error>{
+        Self::new(root_jwk,expected_kid,baseline_status,minimum_sequence,Mode::Hybrid)
+    }
+    pub fn wire_profile(&self)->WireProfile{self.mode.wire()}
     fn new(
         root_jwk: &[u8],
         expected_kid: &[u8; 32],
@@ -240,9 +253,35 @@ impl CandidateTrust {
         Ok(Self { root, status, mode })
     }
 
+    pub fn status_fingerprint(&self)->[u8;32]{digest(&self.status.claims)}
     pub fn status_sequence(&self) -> u64 { self.status.sequence }
     pub fn status_issued_ms(&self) -> u64 { self.status.issued_ms }
     pub fn root_kid(&self) -> &[u8; 32] { &self.root.kid }
+
+    /// Validate an update without changing the current trust; used for
+    /// durable publication before making the update visible.
+    pub(crate) fn check_update(&self, wire: &[u8]) -> Result<u64, Error> {
+        let next=Status::parse(&self.root,wire,self.mode)?;
+        if next.sequence<self.status.sequence{return Err(Error::StatusRollback);}
+        if next.sequence==self.status.sequence {
+            return if next.claims==self.status.claims{Ok(next.sequence)}else{Err(Error::StatusConflict)};
+        }
+        if next.issued_ms<self.status.issued_ms || !self.status.revoked.is_subset(&next.revoked){
+            return Err(Error::StatusRollback);
+        }
+        Ok(next.sequence)
+    }
+    /// Compare a separately authenticated release baseline with newer
+    /// installed status; reject conflicting or forgotten revocations.
+    pub(crate) fn check_older_status(&self,wire:&[u8])->Result<(),Error>{
+        let older=Status::parse(&self.root,wire,self.mode)?;
+        if older.sequence==self.status.sequence {
+            return if older.claims==self.status.claims{Ok(())}else{Err(Error::StatusConflict)};
+        }
+        if older.sequence>self.status.sequence || older.issued_ms>self.status.issued_ms
+            || !older.revoked.is_subset(&self.status.revoked){return Err(Error::StatusRollback);}
+        Ok(())
+    }
 
     /// Reject rollback, same-sequence conflicting claims, date regression
     /// and removal of any known revocation. Failed updates leave state intact.
@@ -258,6 +297,74 @@ impl CandidateTrust {
         }
         self.status = next;
         Ok(())
+    }
+
+    /// Verify a signed enrollment challenge before any private-key operation.
+    /// Tenant and enrollment are independently supplied from the console.
+    /// This draft accepts only the exact tenant/site certificate scope already
+    /// implemented for manifests; the independent console site is required.
+    pub fn verify_challenge(
+        &self, certificate: &[u8], wire: &[u8], expected: &ExpectedEnrollment<'_>,
+        now_ms: u64,
+    ) -> Result<CheckedChallenge, Error> {
+        if self.wire_profile()!=WireProfile::ClassicalDraft{return Err(Error::WrongWireProfile);}
+        self.verify_challenge_for(certificate,wire,expected,now_ms)
+    }
+
+    pub fn verify_hybrid_challenge(&self,certificate:&[u8],wire:&[u8],expected:&ExpectedEnrollment<'_>,now_ms:u64)
+        ->Result<CheckedChallenge<1120>,Error>{
+        if self.wire_profile()!=WireProfile::XWingV2{return Err(Error::WrongWireProfile);}
+        self.verify_challenge_for(certificate,wire,expected,now_ms)
+    }
+    fn verify_challenge_for<const N:usize>(
+        &self,certificate:&[u8],wire:&[u8],expected:&ExpectedEnrollment<'_>,now_ms:u64,
+    )->Result<CheckedChallenge<N>,Error>{
+        let cert = self.mode.parse(certificate, jws::ObjectKind::Signer)?;
+        self.root.verify(&cert)?;
+        let value: Value = serde_json::from_slice(cert.payload()).map_err(|_| Error::Schema)?;
+        let c = manifest::object(&value, &["profile","issuer","subject_kid","public_jwk",
+            "purpose","not_before_ms","not_after_ms","scope"])?;
+        if manifest::string(&c["purpose"])? != "recipient-challenge" {
+            return Err(Error::Purpose);
+        }
+        let signer = PublicKey::from_jwk(&c["public_jwk"], self.mode)?;
+        let subject: [u8;32] = manifest::fixed(&c["subject_kid"])?;
+        if subject != signer.kid { return Err(Error::KeyId); }
+        if signer.kid == self.root.kid { return Err(Error::RootAsSigner); }
+        if self.status.revoked.contains(&signer.kid) { return Err(Error::RevokedSigner); }
+        let scope = manifest::object(&c["scope"], &["tenant","site"]).map_err(|_| Error::Scope)?;
+        if manifest::id(&scope["tenant"],false)? != expected.tenant
+            || manifest::id(&scope["site"],true)? != expected.site { return Err(Error::Scope); }
+        let signed = self.mode.parse(wire, jws::ObjectKind::Challenge)?;
+        signer.verify(&signed)?;
+        let mut v: Value = serde_json::from_slice(signed.payload()).map_err(|_| Error::Schema)?;
+        let o = manifest::object(&v, &["profile","issuer","issued_ms","expires_ms","tenant",
+            "recipient_kid","challenge_id","enrollment_id","enc","ciphertext"])?;
+        if manifest::id(&o["issuer"],false)? != manifest::id(&c["issuer"],false)? {
+            return Err(Error::Issuer);
+        }
+        let issued = manifest::decimal(&o["issued_ms"],false)?;
+        let expires = manifest::decimal(&o["expires_ms"],false)?;
+        let start = manifest::decimal(&c["not_before_ms"],false)?;
+        let end = manifest::decimal(&c["not_after_ms"],false)?;
+        if issued < start || issued >= end || expires <= issued
+            || expires - issued > 600_000 || now_ms < issued || now_ms >= expires {
+            return Err(Error::Validity);
+        }
+        let tenant = manifest::id(&o["tenant"],false)?;
+        let enrollment = manifest::id(&o["enrollment_id"],false)?;
+        let challenge = manifest::id(&o["challenge_id"],false)?;
+        let kid: [u8;32] = manifest::fixed(&o["recipient_kid"])?;
+        if tenant != expected.tenant || enrollment != expected.enrollment_id
+            || &kid != expected.recipient_kid { return Err(Error::ExpectedArtifact); }
+        let enc: [u8;N] = manifest::fixed(&o["enc"])?;
+        let ciphertext: [u8;48] = manifest::fixed(&o["ciphertext"])?;
+        let object = v.as_object_mut().ok_or(Error::Schema)?;
+        object.remove("enc");
+        object.remove("ciphertext");
+        let aad = serde_json::to_vec(&v).map_err(|_| Error::Schema)?;
+        canonical_json::validate_object(&aad).map_err(|_| Error::Schema)?;
+        Ok(CheckedChallenge { tenant, enrollment, challenge, kid, enc, ciphertext, aad })
     }
 
     /// Authenticate a manifest under the supplied candidate trust context.
@@ -296,7 +403,7 @@ impl CandidateTrust {
 
         let signed = self.mode.parse(wire, jws::ObjectKind::Manifest)?;
         signer.verify(&signed)?;
-        let manifest = manifest::parse_untrusted(signed.payload()).map_err(Error::Manifest)?;
+        let manifest = manifest::parse_for(signed.payload(),self.wire_profile()).map_err(Error::Manifest)?;
         if manifest.issuer() != issuer { return Err(Error::Issuer); }
         if manifest.identity().tenant() != tenant || manifest.identity().site() != site {
             return Err(Error::Scope);
@@ -314,6 +421,36 @@ impl CandidateTrust {
             status_issued_ms: self.status.issued_ms,
         })
     }
+}
+
+/// Independently supplied pending enrollment reference. The site field is
+/// used only to constrain the candidate exact-site signer certificate.
+pub struct ExpectedEnrollment<'a> {
+    pub tenant: &'a str,
+    pub site: &'a str,
+    pub enrollment_id: &'a str,
+    pub recipient_kid: &'a [u8;32],
+}
+
+/// Authenticated challenge, not an activation or replay-prevention receipt.
+/// Replay and actual expiry are enforced by the server.
+pub struct CheckedChallenge<const N:usize=32> {
+    tenant: String,
+    enrollment: String,
+    challenge: String,
+    kid: [u8;32],
+    enc: [u8;N],
+    ciphertext: [u8;48],
+    aad: Vec<u8>,
+}
+impl<const N:usize> CheckedChallenge<N> {
+    pub fn tenant(&self) -> &str { &self.tenant }
+    pub fn enrollment_id(&self) -> &str { &self.enrollment }
+    pub fn challenge_id(&self) -> &str { &self.challenge }
+    pub fn recipient_kid(&self) -> &[u8;32] { &self.kid }
+    pub fn enc(&self) -> &[u8;N] { &self.enc }
+    pub fn ciphertext(&self) -> &[u8;48] { &self.ciphertext }
+    pub fn aad(&self) -> &[u8] { &self.aad }
 }
 
 /// Result bound to the exact root/status snapshot used for verification.
@@ -499,4 +636,97 @@ mod tests {
         assert!(matches!(CandidateTrust::new(&root,&[0;32],&status(1,50,&[]),1,Mode::Fixture),Err(Error::KeyId)));
         assert!(matches!(CandidateTrust::new(&root,&kid(&r),&status(1,50,&[]),2,Mode::Fixture),Err(Error::StatusRollback)));
     }
+
+    fn framed(manifest: &[u8], cert: &[u8], body: Option<&[u8]>) -> Vec<u8> {
+        let mut frame = crate::evidence_frame::MAGIC.to_vec();
+        for field in [manifest, cert] {
+            frame.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            frame.extend_from_slice(field);
+        }
+        frame.extend_from_slice(&u32::from(body.is_some()).to_be_bytes());
+        if let Some(body) = body {
+            frame.extend_from_slice(&1u64.to_be_bytes());
+            frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            frame.extend_from_slice(body);
+        }
+        frame
+    }
+
+    #[test]
+    fn selection_authenticates_every_copy_and_unions_historical_bodies() {
+        use crate::authenticated_selection::{verify_selection, Error as SelectionError};
+        let f = fixture();
+        let recipient: [u8; 32] = manifest::fixed(&f["binding"]["recipient_kid"]).unwrap();
+        let wanted = expected(&recipient);
+        let t = trust();
+        let wire = f["manifest_jws"].as_str().unwrap();
+        let cert = f["certificate_jws"].as_str().unwrap().as_bytes();
+        let body = URL_SAFE_NO_PAD.decode(f["chunk_body_b64"].as_str().unwrap()).unwrap();
+        let old = framed(wire.as_bytes(), cert, Some(&body));
+        let mut latest = claims(wire);
+        let revision = manifest::decimal(&latest["revision"], true).unwrap();
+        latest["revision"] = json!((revision + 1).to_string());
+        latest["chunks"][0]["availability"] = json!("expired");
+        let later_wire = sign(&latest, &signer_key(), "egressio-evidence-manifest-v1");
+        let later = framed(&later_wire, cert, None);
+        let result = verify_selection(vec![later.as_slice(), old.as_slice()], &t, &wanted).unwrap();
+        assert_eq!(result.selected_revisions, vec![revision, revision + 1]);
+        assert_eq!(result.frame_sha256,vec![digest(&later),digest(&old)]);
+        assert_eq!(result.historical_chunks, 1);
+        assert_eq!(result.present_chunks, 0);
+        assert_eq!(result.unavailable_chunks, 0);
+        let only_later = verify_selection(vec![later.as_slice()], &t, &wanted).unwrap();
+        assert_eq!(only_later.unavailable_chunks, 1);
+        let missing = framed(wire.as_bytes(), cert, None);
+        assert_eq!(
+            verify_selection(vec![missing.as_slice(), later.as_slice()], &t, &wanted),
+            Err(SelectionError::Plan(crate::revision_plan::Error::MissingRequiredBody))
+        );
+        let mut corrupt = old.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            verify_selection(vec![old.as_slice(), corrupt.as_slice()], &t, &wanted),
+            Err(SelectionError::Authentication(Error::BodyDigest))
+        );
+        // Both copies are independently signed and each supplied body digest
+        // is valid, yet revisions may not rewrite the immutable descriptor.
+        let mut different=body.clone();different[0]^=1;
+        let mut modified=claims(wire);
+        modified["chunks"][0]["sha256"]=json!(URL_SAFE_NO_PAD.encode(digest(&different)));
+        let same_revision=framed(&sign(&modified,&signer_key(),"egressio-evidence-manifest-v1"),cert,Some(&different));
+        assert_eq!(verify_selection(vec![old.as_slice(),same_revision.as_slice()],&t,&wanted),Err(SelectionError::Plan(crate::revision_plan::Error::ConflictingRevision)));
+        modified["revision"]=json!((revision+1).to_string());
+        let different_revision=framed(&sign(&modified,&signer_key(),"egressio-evidence-manifest-v1"),cert,Some(&different));
+        assert_eq!(verify_selection(vec![old.as_slice(),different_revision.as_slice()],&t,&wanted),Err(SelectionError::Plan(crate::revision_plan::Error::ConflictingDescriptor)));
+        let bad_signature=framed(&sign(&claims(wire),&root_key(),"egressio-evidence-manifest-v1"),cert,Some(&body));
+        assert!(matches!(verify_selection(vec![old.as_slice(),bad_signature.as_slice()],&t,&wanted),Err(SelectionError::Authentication(_))));
+        assert_eq!(verify_selection(vec![old.as_slice();33],&t,&wanted),Err(SelectionError::Limit));
+        let short=framed(wire.as_bytes(),cert,Some(&body[..body.len()-1]));
+        assert_eq!(verify_selection(vec![short.as_slice()],&t,&wanted),Err(SelectionError::Authentication(Error::BodyLength)));
+        let mut unexpected=old.clone();
+        let body_start=unexpected.len()-body.len();
+        unexpected[body_start-12..body_start-4].copy_from_slice(&2u64.to_be_bytes());
+        assert_eq!(verify_selection(vec![unexpected.as_slice()],&t,&wanted),Err(SelectionError::Authentication(Error::UnexpectedChunk)));
+        let budget=2*old.len() as u64-1;
+        assert_eq!(crate::authenticated_selection::verify_with_test_budget(vec![old.as_slice(),old.as_slice()],&t,&wanted,budget),Err(SelectionError::Limit));
+        let mut trailing = old.clone();
+        trailing.push(0);
+        assert_eq!(
+            verify_selection(vec![trailing.as_slice()], &t, &wanted),
+            Err(SelectionError::Frame(crate::evidence_frame::Kind::TrailingBytes))
+        );
+        let mut wrong = expected(&recipient);
+        wrong.site = "shop.example.invalid";
+        assert_eq!(
+            verify_selection(vec![old.as_slice()], &t, &wrong),
+            Err(SelectionError::Authentication(Error::ExpectedArtifact))
+        );
+        let mut revoked = t;
+        revoked.advance_status(&status(2, 60, &[kid(&signer_key())])).unwrap();
+        assert_eq!(
+            verify_selection(vec![old.as_slice()], &revoked, &wanted),
+            Err(SelectionError::Authentication(Error::RevokedSigner))
+        );
+    }
+
 }

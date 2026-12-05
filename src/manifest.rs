@@ -1,10 +1,11 @@
 //! Structural v1 manifest schema and immutable descriptor validation.
 //! Every value in this module is untrusted. A structurally valid manifest
 //! is not a signed/authorized manifest and cannot authorize decryption.
-use crate::{canonical_json, evidence_frame, jws};
+use crate::{canonical_json, evidence_frame, jws,wire_profile::WireProfile};
 use serde_json::{Map, Value};
 use std::fmt;
 
+#[cfg(test)]
 pub(crate) const PROFILE: &str = "egressio-evidence-v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +92,7 @@ pub(crate) fn interval(start: u64, end: u64) -> Result<(), Error> {
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct ArtifactIdentity {
+    wire: WireProfile,
     tenant: String,
     site: String,
     incident: String,
@@ -102,8 +104,9 @@ pub struct ArtifactIdentity {
     scope_id: String,
 }
 impl ArtifactIdentity {
-    fn parse(o: &Obj) -> Result<Self, Error> {
+    fn parse(o: &Obj,wire:WireProfile) -> Result<Self, Error> {
         Ok(Self {
+            wire,
             tenant: id(&o["tenant"], false)?,
             site: id(&o["site"], true)?,
             incident: id(&o["incident"], false)?,
@@ -115,6 +118,7 @@ impl ArtifactIdentity {
             scope_id: id(&o["scope_id"], false)?,
         })
     }
+    pub fn wire_profile(&self)->WireProfile{self.wire}
     pub fn tenant(&self) -> &str { &self.tenant }
     pub fn site(&self) -> &str { &self.site }
     pub fn incident(&self) -> &str { &self.incident }
@@ -138,21 +142,21 @@ pub struct Binding {
     aad: Vec<u8>,
 }
 impl Binding {
-    pub(crate) fn parse(v: &Value) -> Result<Self, Error> {
+    pub(crate) fn parse_for(v: &Value,wire:WireProfile) -> Result<Self, Error> {
         let o = object(v, &[
             "profile","tenant","site","incident","chain","artifact","capture",
             "recipient_revision","recipient_kid","sequence","scope_id","start_ms",
             "end_ms","payload_schema",
         ])?;
-        profile(&o["profile"], PROFILE)?;
-        profile(&o["payload_schema"], "records-v1")?;
+        profile(&o["profile"], wire.name())?;
+        profile(&o["payload_schema"], "records-v2")?;
         let start_ms = decimal(&o["start_ms"], false)?;
         let end_ms = decimal(&o["end_ms"], false)?;
         interval(start_ms, end_ms)?;
         let aad = serde_json::to_vec(v).map_err(|_| Error::Binding)?;
         canonical_json::validate_object(&aad).map_err(|_| Error::Canonical)?;
         Ok(Self {
-            identity: ArtifactIdentity::parse(o)?,
+            identity: ArtifactIdentity::parse(o,wire)?,
             sequence: decimal(&o["sequence"], true)?,
             start_ms, end_ms, aad,
         })
@@ -174,10 +178,10 @@ pub struct Descriptor {
     availability: Availability,
 }
 impl Descriptor {
-    fn parse(v: &Value) -> Result<Self, Error> {
+    fn parse(v: &Value,wire:WireProfile) -> Result<Self, Error> {
         let o = object(v, &["binding","bytes","sha256","published_ms","availability"])?;
         let bytes = u32::try_from(decimal(&o["bytes"], true)?).map_err(|_| Error::Bytes)?;
-        if !(evidence_frame::MIN_BODY_BYTES..=evidence_frame::MAX_BODY_BYTES).contains(&bytes) {
+        if !(wire.min_body()..=wire.max_body()).contains(&bytes) {
             return Err(Error::Bytes);
         }
         let availability = match string(&o["availability"])? {
@@ -187,7 +191,7 @@ impl Descriptor {
             _ => return Err(Error::Enum),
         };
         Ok(Self {
-            binding: Binding::parse(&o["binding"])?,
+            binding: Binding::parse_for(&o["binding"],wire)?,
             bytes,
             digest: fixed(&o["sha256"])?,
             published_ms: decimal(&o["published_ms"], false)?,
@@ -206,7 +210,8 @@ impl Descriptor {
     }
 }
 
-pub(crate) struct Coverage {
+#[derive(Clone, Eq, PartialEq)]
+pub struct Coverage {
     start_ms: u64,
     end_ms: u64,
     scope_id: String,
@@ -218,6 +223,14 @@ pub(crate) struct Coverage {
     key_ref: Option<String>,
 }
 impl Coverage {
+    pub fn interval(&self)->(u64,u64){(self.start_ms,self.end_ms)}
+    pub fn scope_id(&self)->&str{&self.scope_id}
+    pub fn kind(&self)->Option<&str>{self.kind.as_deref()}
+    pub fn outcome(&self)->Option<&str>{self.outcome.as_deref()}
+    pub fn state(&self)->&str{&self.state}
+    pub fn reason(&self)->Option<&str>{self.reason.as_deref()}
+    pub fn known_count(&self)->Option<u64>{self._known_count}
+    pub fn key_ref(&self)->Option<&str>{self.key_ref.as_deref()}
     fn parse(v: &Value) -> Result<Self, Error> {
         let o = object(v, &["start_ms","end_ms","scope_id","kind","outcome","state","reason","known_count","key_ref"])?;
         let start_ms = decimal(&o["start_ms"], false)?;
@@ -227,7 +240,8 @@ impl Coverage {
         // opaque bounded identifiers here; no reason authorizes matching.
         let reason = if o["reason"].is_null() { None } else { Some(id(&o["reason"], false)?) };
         let key_ref = if o["key_ref"].is_null() { None } else { Some(id(&o["key_ref"], false)?) };
-        if reason.as_deref() == Some("missing_epoch_key") && key_ref.is_none() {
+        if reason.as_deref() == Some("missing_epoch_key")
+            || (reason.as_deref() == Some("missing_value_key") && key_ref.is_none()) {
             return Err(Error::Coverage);
         }
         Ok(Self {
@@ -264,11 +278,12 @@ pub struct UntrustedManifest {
 impl UntrustedManifest {
     pub(crate) fn declares_missing_key(&self, key_ref: &str, observed_ms: u64, kind: &str, outcome: &str) -> bool {
         self.coverage.iter().any(|c| {
-            c.reason.as_deref() == Some("missing_epoch_key") && matches!(c.state.as_str(), "partial" | "lost" | "unknown")
+            c.reason.as_deref() == Some("missing_value_key") && matches!(c.state.as_str(), "partial" | "lost" | "unknown")
                 && c.key_ref.as_deref() == Some(key_ref) && c.start_ms <= observed_ms && observed_ms < c.end_ms
                 && c.kind.as_deref().is_none_or(|k| k == kind) && c.outcome.as_deref().is_none_or(|o| o == outcome)
         })
     }
+    pub fn coverage_entries(&self)->&[Coverage]{&self.coverage}
     pub fn claims(&self) -> &[u8] { &self.claims }
     pub fn identity(&self) -> &ArtifactIdentity { &self.identity }
     pub fn revision(&self) -> u64 { self.revision }
@@ -285,6 +300,12 @@ impl UntrustedManifest {
 /// Validate a decoded canonical manifest payload. Not an authentication
 /// function. The caller still needs the exact JWS and a certified signer.
 pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
+    parse_for(payload,WireProfile::ClassicalDraft)
+}
+pub fn parse_hybrid_untrusted(payload:&[u8])->Result<UntrustedManifest,Error>{
+    parse_for(payload,WireProfile::XWingV2)
+}
+pub(crate) fn parse_for(payload:&[u8],wire:WireProfile)->Result<UntrustedManifest,Error>{
     if payload.len() > evidence_frame::MAX_MANIFEST_BYTES as usize { return Err(Error::Limit); }
     canonical_json::validate_object(payload).map_err(|_| Error::Canonical)?;
     let root: Value = serde_json::from_slice(payload).map_err(|_| Error::Object)?;
@@ -293,8 +314,8 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
         "capture","recipient_revision","recipient_kid","revision","scope_id",
         "scope_label","observation_start_ms","observation_end_ms","state","coverage","chunks",
     ])?;
-    profile(&o["profile"], PROFILE)?;
-    let identity = ArtifactIdentity::parse(o)?;
+    profile(&o["profile"], wire.name())?;
+    let identity = ArtifactIdentity::parse(o,wire)?;
     let revision = decimal(&o["revision"], true)?;
     let issued_ms = decimal(&o["issued_ms"], false)?;
     let issuer = id(&o["issuer"], false)?;
@@ -326,7 +347,7 @@ pub fn parse_untrusted(payload: &[u8]) -> Result<UntrustedManifest, Error> {
     descriptors.try_reserve_exact(chunks.len()).map_err(|_| Error::Limit)?;
     let mut previous = 0;
     for v in chunks {
-        let d = Descriptor::parse(v)?;
+        let d = Descriptor::parse(v,wire)?;
         if d.published_ms > issued_ms { return Err(Error::PublicationTime); }
         if d.binding.identity != identity || d.binding.start_ms < start
             || end.is_some_and(|e| d.binding.end_ms > e) {
@@ -355,7 +376,7 @@ mod tests {
             "incident":"i1","chain":"c1","artifact":"a1","capture":"c2",
             "recipient_revision":"1","recipient_kid": URL_SAFE_NO_PAD.encode([1;32]),
             "scope_id":"s1","sequence":seq,"start_ms":"10","end_ms":"20",
-            "payload_schema":"records-v1"
+            "payload_schema":"records-v2"
         })
     }
     fn descriptor(seq: &str) -> Value {
@@ -422,10 +443,13 @@ mod tests {
     fn coverage_requires_consistent_scope_and_declared_missing_key_reference() {
         let mut m=manifest();
         m["coverage"]=json!([{"start_ms":"10","end_ms":"20","scope_id":"s1","kind":null,
-            "outcome":null,"state":"partial","reason":"missing_epoch_key","known_count":null,"key_ref":null}]);
+            "outcome":null,"state":"partial","reason":"missing_value_key","known_count":null,"key_ref":null}]);
         assert_eq!(kind(&m),Error::Coverage);
         m["coverage"][0]["key_ref"]=json!("k1");
         assert!(parse(&m).is_ok());
+        m["coverage"][0]["reason"]=json!("missing_epoch_key");
+        assert_eq!(kind(&m),Error::Coverage);
+        m["coverage"][0]["reason"]=json!("missing_value_key");
         m["coverage"][0]["scope_id"]=json!("s2");
         assert_eq!(kind(&m),Error::Coverage);
     }
@@ -441,6 +465,13 @@ mod tests {
         assert_eq!(kind(&m), Error::PublicationTime);
         m["issued_ms"] = json!("32");
         assert!(parse(&m).is_ok());
+    }
+
+    #[test]
+    fn legacy_payload_schema_is_not_accepted() {
+        let mut m = manifest();
+        m["chunks"][0]["binding"]["payload_schema"] = json!("records-v1");
+        assert_eq!(kind(&m), Error::Profile);
     }
 
 }

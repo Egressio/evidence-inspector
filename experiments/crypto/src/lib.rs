@@ -1,5 +1,8 @@
-//! Test-only candidate backend. No production decrypt/export API.
+//! Isolated candidate backend. No production decrypt/export API.
 //! Do not use customer secrets in this experiment.
+
+pub mod recipient;
+pub mod checked_payload;
 #[cfg(test)]
 mod tests {
     use age::secrecy::SecretString;
@@ -137,3 +140,12 @@ mod tests {
         assert!(read(4,SecretString::from("wrong".to_owned())).is_err());
     }
 }
+
+pub mod workflow;
+
+pub mod workflow_reports;
+
+pub mod file_workflow;
+
+#[cfg(feature="qualification-demo")]
+pub mod qualification_demo;

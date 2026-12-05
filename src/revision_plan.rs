@@ -178,7 +178,7 @@ mod tests {
             "binding":{"profile":"egressio-evidence-v1","tenant":"t1","site":"example.invalid",
                 "incident":"i1","chain":"c1","artifact":"a1","capture":"c2","recipient_revision":"1",
                 "recipient_kid":kid,"sequence":seq.to_string(),"scope_id":"s1",
-                "start_ms":"10","end_ms":"20","payload_schema":"records-v1"},
+                "start_ms":"10","end_ms":"20","payload_schema":"records-v2"},
             "bytes":"49","sha256":URL_SAFE_NO_PAD.encode([2;32]),"published_ms":"30","availability":avail
         })).collect();
         json!({"profile":"egressio-evidence-v1","issuer":"issuer-test","issued_ms":"40",

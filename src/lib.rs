@@ -16,3 +16,14 @@ pub mod demo_reports;
 
 #[cfg(test)]
 mod synthetic_envelope_tests;
+
+pub mod authenticated_selection;
+
+pub mod local_trust;
+
+#[cfg(any(test, feature = "qualification-backend"))]
+pub mod candidate_matching;
+
+pub mod local_files;
+
+pub mod wire_profile;

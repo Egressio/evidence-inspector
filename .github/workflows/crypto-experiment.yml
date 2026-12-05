@@ -15,4 +15,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.85.0 --profile minimal
       - run: cargo +1.85.0 test --manifest-path experiments/crypto/Cargo.toml --locked
+      - run: cargo +1.85.0 test --manifest-path experiments/crypto/Cargo.toml --locked --features qualification-demo
       - run: git diff --exit-code -- experiments/crypto/Cargo.lock

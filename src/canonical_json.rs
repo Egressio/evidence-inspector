@@ -4,6 +4,7 @@
 //! No application schema or authenticity is established by this module.
 
 use std::fmt;
+use zeroize::Zeroizing;
 
 pub const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STRING_BYTES: usize = 4096;
@@ -97,7 +98,7 @@ impl Parser<'_> {
         self.pos += bytes.len();
         Ok(())
     }
-    fn string(&mut self) -> Result<String, Error> {
+    fn string(&mut self) -> Result<Zeroizing<String>, Error> {
         let start = self.pos;
         self.take(b'"')?;
         loop {
@@ -123,14 +124,14 @@ impl Parser<'_> {
             }
         }
         let raw = &self.input[start..self.pos];
-        let value: String = serde_json::from_slice(raw).map_err(|_| self.err(Kind::Syntax))?;
+        let value = Zeroizing::new(serde_json::from_slice::<String>(raw).map_err(|_| self.err(Kind::Syntax))?);
         if value.len() > MAX_STRING_BYTES {
             return Err(self.err(Kind::StringLimit));
         }
         // serde_json uses the required JSON string escapes (including lower
         // case hex for control escapes). Test RFC 8785 string vectors below.
-        let encoded = serde_json::to_vec(&value).map_err(|_| self.err(Kind::Syntax))?;
-        if encoded != raw {
+        let encoded = Zeroizing::new(serde_json::to_vec(value.as_str()).map_err(|_| self.err(Kind::Syntax))?);
+        if encoded.as_slice() != raw {
             return Err(self.err(Kind::NoncanonicalString));
         }
         Ok(value)
@@ -158,7 +159,7 @@ impl Parser<'_> {
         if self.peek() == Some(b'}') {
             return self.take(b'}');
         }
-        let mut previous: Option<String> = None;
+        let mut previous: Option<Zeroizing<String>> = None;
         loop {
             self.count()?;
             let key = self.string()?;
@@ -167,7 +168,7 @@ impl Parser<'_> {
             if previous.as_ref().is_some_and(|p| p.encode_utf16().cmp(key.encode_utf16()).is_ge()) {
                 return Err(self.err(Kind::KeyOrderOrDuplicate));
             }
-            let is_profile = depth == 1 && key == "profile";
+            let is_profile = depth == 1 && key.as_str() == "profile";
             previous = Some(key);
             self.take(b':')?;
             let start = self.pos;

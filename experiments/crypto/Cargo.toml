@@ -6,13 +6,32 @@ rust-version = "1.85"
 publish = false
 license = "Apache-2.0"
 
-[dev-dependencies]
+[dependencies]
+egressio-evidence = { path = "../..", features = ["qualification-backend"] }
 hpke = { version = "=0.13.0", default-features = false, features = ["alloc", "x25519"] }
 age = { version = "=0.12.1", default-features = false }
-zeroize = "1"
-base64 = "0.21.7"
-serde_json = "1.0.134"
-rand_core = { version = "0.9", features = ["os_rng"] }
+zeroize = "=1.9.2"
+# Explicitly retain the classical HPKE backend dependency zeroize feature.
+x25519-dalek = { version = "=2.0.1", default-features = false, features = ["zeroize"] }
+base64 = "=0.21.7"
+serde_json = "=1.0.154"
+rand_core = { version = "=0.9.5", features = ["os_rng"] }
+sha2 = "=0.10.9"
+
+blake3 = { version = "=1.8.8", optional = true }
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"], optional = true }
+
+[features]
+qualification-demo = ["dep:blake3", "dep:ed25519-dalek"]
+
+[[bin]]
+name = "evidence-qualification"
+path = "src/bin/qualification.rs"
+required-features = ["qualification-demo"]
+
+[dev-dependencies]
+blake3 = "=1.8.8"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
 
 [lints.rust]
 unsafe_code = "forbid"
