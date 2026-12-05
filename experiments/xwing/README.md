@@ -13,3 +13,5 @@ cargo +1.98.1 test --manifest-path experiments/xwing/Cargo.toml --locked
 ```
 
 Candidate dependency adjustment: age 0.12.1 pulls ml-kem 0.2.x (which selects an incompatible pre-release KEM API in the new HPKE dependency graph). The experiment uses the maintained 0.11.5 line with only scrypt key-file handling, not age public-key recipients. The on-disk age v1 format and proposed work factors are unchanged. This is a separate dependency candidate, not an approval or a downgrade/fallback policy; reassess advisories, compatibility and the maintained current age release before production.
+
+Initial Linux qualification on Rust 1.98.1 with the regenerated lock passed: [run 47504421481](https://github.com/Egressio/evidence-inspector/actions/runs/47504421481). The Windows/macOS matrix is separate; no independent-vector or production approval claim.
