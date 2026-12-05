@@ -72,19 +72,24 @@ fn json_report(run:&RunResult)->Result<Vec<u8>,Error>{
 fn csv(run:&RunResult)->Result<Vec<u8>,Error>{
     let r=run.report().ok_or(Error::NoMatchableEvidence)?;
     let mut out=Bounded(Vec::new());
-    writeln!(out,"mode,row,column,kind,artifact_ordinal,record_id,observed_ms,forwarded,observed_only,uncertain,coverage").map_err(|_|Error::Limit)?;
+    writeln!(out,"mode,row,column,kind,group_id,artifact_ordinal,record_id,observed_ms,forwarded,observed_only,uncertain,coverage").map_err(|_|Error::Limit)?;
     let coverage=if run.partial_coverage(){"partial"}else{"selected_only"};
-    // Always write a standalone summary row, including when there are no hits.
-    writeln!(out,"summary,,,,,,,,,,{coverage}").map_err(|_|Error::Limit)?;
+    // Normalized CSV: match rows refer to observation groups, whose records
+    // are emitted exactly once. No repeated expansion of the join.
+    writeln!(out,"summary,,,,,,,,,,,{coverage}").map_err(|_|Error::Limit)?;
+    let mut emitted=std::collections::BTreeSet::new();
     for row in r.matches(){
         for field in &row.fields{
-            for hit in &field.hits{
-                // IDs have a closed ASCII grammar. Neutralize a leading
-                // minus for spreadsheet software; ordinal links to JSON.
-                let prefix=if hit.record_id.starts_with('-'){"'"}else{""};
-                writeln!(out,"candidate,{},{},{},{},\"{}{}\",{},{},{},{},{}",row.row,field.column,field.kind.label(),
-                    hit.artifact,prefix,hit.record_id,hit.observed_ms,hit.outcomes.forwarded,hit.outcomes.observed_only,hit.outcomes.uncertain,coverage)
-                    .map_err(|_|Error::Limit)?;
+            for group in field.hits.groups(){
+                writeln!(out,"match,{},{},{},{},,,,{},{},{},{coverage}",row.row,field.column,field.kind.label(),group.id,
+                    group.outcomes.forwarded,group.outcomes.observed_only,group.outcomes.uncertain).map_err(|_|Error::Limit)?;
+                if emitted.insert(group.id){
+                    for hit in &group.hits{
+                        let prefix=if hit.record_id.starts_with('-'){"'"}else{""};
+                        writeln!(out,"observation,,,,{},{},\"{}{}\",{},{},{},{},{coverage}",group.id,hit.artifact,prefix,hit.record_id,hit.observed_ms,
+                            hit.outcomes.forwarded,hit.outcomes.observed_only,hit.outcomes.uncertain).map_err(|_|Error::Limit)?;
+                    }
+                }
             }
         }
     }

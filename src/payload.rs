@@ -257,6 +257,9 @@ pub(crate) fn validate_for_index(candidates:&[Candidate<'_>]) -> Result<Validate
                 if old[..]!=k.value_key[..] { return Err(Error::SecretConflict); }
             } else {
                 if value_keys.len()>=MAX_KEYS { return Err(Error::Limit); }
+                // Catch accidental reuse under distinct full identities. This
+                // does not prove a key was derived rather than a parent secret.
+                if value_keys.values().any(|old|old[..]==k.value_key[..]){return Err(Error::SecretConflict);}
                 value_keys.insert(k.identity.clone(),k.value_key);
             }
             if !keys_present.contains_key(&k.reference) && keys_present.len()>=MAX_KEYS {

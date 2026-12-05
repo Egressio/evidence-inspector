@@ -25,7 +25,7 @@ pub struct FileArtifact<'a>{
 }
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Error{
-    Selection,Limit,Cancelled,
+    Selection,Limit,Cancelled,TrustSnapshot,
     File{artifact:usize,error:local_files::Error},
     Key{artifact:usize,error:recipient::Error},
     Csv(local_files::Error),
@@ -54,10 +54,12 @@ pub fn reconcile_files(
     for a in &artifacts{
         if a.expected.tenant!=tenant||a.frames.is_empty()||!ids.insert(a.expected.artifact){return Err(Error::Selection);}
         let digest=a.trust.status_fingerprint();
-        if let Some(old)=roots.insert(*a.trust.root_kid(),digest){if old!=digest{return Err(Error::Selection);}}
+        if let Some(old)=roots.insert(*a.trust.root_kid(),digest){if old!=digest{return Err(Error::TrustSnapshot);}}
         files=files.checked_add(a.frames.len()).ok_or(Error::Limit)?;
         if files>MAX_FILES{return Err(Error::Limit);}
     }
+    if cancelled(){return Err(Error::Cancelled);}
+    let csv=local_files::open_regular(csv).map_err(Error::Csv)?;
     let mut remaining=MAX_EVIDENCE;
     let mut loaded=Vec::new();
     for (i,a) in artifacts.into_iter().enumerate(){
@@ -81,7 +83,6 @@ pub fn reconcile_files(
     let inputs:Vec<_>=loaded.iter().zip(&borrowed).map(|(a,frames)|ArtifactInput{
         frames,recipient:&a.recipient,trust:a.trust,expected:a.expected}).collect();
     if cancelled(){return Err(Error::Cancelled);}
-    let csv=local_files::open_regular(csv).map_err(Error::Csv)?;
     let result=workflow::reconcile(&inputs,WipingReader::new(csv,MAX_CSV),delimiter,mapping,adapter,&mut cancelled,&mut progress);
     result.map_err(|e|if e==workflow::Error::Cancelled{Error::Cancelled}else{Error::Run(e)})
 }

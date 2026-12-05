@@ -10,7 +10,7 @@ use crate::{
     manifest::ArtifactIdentity,
     payload::{self, KeyIdentity, SensitiveFingerprint, SyntheticSummary},
 };
-use std::{collections::{BTreeMap, BTreeSet}, io::BufRead};
+use std::{collections::{BTreeMap, BTreeSet}, io::BufRead,sync::Arc};
 use zeroize::Zeroizing;
 
 const MAX_DOMAINS: usize = 64;
@@ -19,7 +19,7 @@ const MAX_KEYS: usize = 2048;
 const MAX_RECORDS: usize = 100_000;
 const MAX_ROWS: u64 = 1_000_000;
 const MAX_FIELDS: usize = 32;
-const MAX_HITS: usize = 250_000;
+const MAX_GROUP_LINKS: usize = 2_000_000;
 const MAX_MATCHED_ROWS: usize = 100_000;
 const MAX_HASHES: usize = 64_000_000;
 const MAX_CANONICAL: usize = 254;
@@ -66,6 +66,9 @@ fn kind(s:&str)->Kind {
         _=>unreachable!("validated payload kind"),
     }
 }
+fn supported_hash(d:&Domain)->bool{
+    d.key.hash_version=="test-only" && d.detector=="test-only" && d.normalization=="test-only"
+}
 impl Domain {
     fn profile(&self)->Profile<'_>{
         Profile{detector:&self.detector,normalization:&self.normalization,hash:&self.key.hash_version,kind:kind(&self.key.kind)}
@@ -85,7 +88,23 @@ pub struct MatchedField {
     pub column: usize,
     pub kind: Kind,
     pub outcomes: Outcomes,
-    pub hits: Vec<Hit>,
+    pub hits: HitGroups,
+}
+/// One group is stored once per matched fingerprint/domain. The report
+/// contains references to observation groups, not per-row copies of records.
+#[derive(Clone,Debug,Eq,PartialEq)]
+pub struct ObservationGroup {
+    pub id:usize,
+    pub hits:Vec<Hit>,
+    pub outcomes:Outcomes,
+}
+#[derive(Clone,Debug,Eq,PartialEq,Default)]
+pub struct HitGroups(Vec<Arc<ObservationGroup>>);
+impl HitGroups{
+    pub fn groups(&self)->impl Iterator<Item=&ObservationGroup>{self.0.iter().map(Arc::as_ref)}
+    pub fn iter(&self)->impl Iterator<Item=&Hit>{self.groups().flat_map(|g|g.hits.iter())}
+    pub fn len(&self)->usize{self.groups().map(|g|g.hits.len()).sum()}
+    pub fn is_empty(&self)->bool{self.0.is_empty()}
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MatchedRow {
@@ -105,7 +124,7 @@ type Fingerprints = BTreeMap<SensitiveFingerprint,Vec<Hit>>;
 
 /// Owns bounded in-memory key buffers. No Debug, Clone, key export,
 /// serialization, or public constructor accepting a bare fingerprint.
-pub struct CandidateIndex {
+pub struct StructuralIndex {
     identity: ArtifactIdentity,
     coverage: SyntheticSummary,
     data: IndexData,
@@ -114,36 +133,42 @@ struct IndexData {
     keys: BTreeMap<KeyIdentity,Zeroizing<[u8;32]>>,
     profiles: BTreeSet<Domain>,
     domains: BTreeMap<Domain,Fingerprints>,
+    pending: Vec<(Domain,SensitiveFingerprint,Hit)>,
 }
 
 /// This entry point intentionally says "structural"; the candidate crypto
 /// crate calls it only with authenticated/decrypted selected frames.
-pub fn prepare_structural_candidate(candidates:&[payload::Candidate<'_>])->Result<CandidateIndex,Error>{
+pub fn prepare_structural_candidate(candidates:&[payload::Candidate<'_>])->Result<StructuralIndex,Error>{
     let p=payload::validate_for_index(candidates).map_err(Error::Payload)?;
     if p.records.len()>MAX_RECORDS {return Err(Error::Limit);}
     let mut profiles=BTreeSet::new();
     let mut domains:BTreeMap<Domain,Fingerprints>=BTreeMap::new();
+    let mut pending=Vec::new();
     for (record_id,r,matchable) in p.records {
         let domain=Domain{key:r.identity,detector:r.detector,normalization:r.normalization};
+        // The engine, not a caller-supplied normalizer, selects the hash.
+        // Only the fictional registry is qualified here; future real profiles
+        // must be registered explicitly alongside their exact algorithm.
+        if !supported_hash(&domain){return Err(Error::Profile);}
         profiles.insert(domain.clone());
         if profiles.len()>MAX_DOMAINS{return Err(Error::Limit);}
+        let h=Hit{artifact:1,record_id,observed_ms:r.observed_ms,outcomes:outcome(&r.outcome)};
         if matchable {
             if !p.keys.contains_key(&domain.key){return Err(Error::Adapter);}
-            let h=Hit{artifact:1,record_id,observed_ms:r.observed_ms,outcomes:outcome(&r.outcome)};
             domains.entry(domain).or_default().entry(r.fingerprint).or_default().push(h);
-        }
+        }else{pending.push((domain,r.fingerprint,h));}
     }
-    Ok(CandidateIndex{identity:p.identity,coverage:p.summary,data:IndexData{keys:p.keys,profiles,domains}})
+    Ok(StructuralIndex{identity:p.identity,coverage:p.summary,data:IndexData{keys:p.keys,profiles,domains,pending}})
 }
 
 /// A metadata-only selected artifact with authenticated unavailable chunks
 /// must be represented explicitly, not fabricated as a zero-match result.
 /// Structural constructor only; the candidate crypto caller must verify
 /// the revision union before using it.
-pub fn prepare_empty_structural_candidate(identity:&ArtifactIdentity)->CandidateIndex{
-    CandidateIndex{identity:identity.clone(),coverage:SyntheticSummary{unique_records:0,records_with_keys:0,
+pub fn prepare_empty_structural_candidate(identity:&ArtifactIdentity)->StructuralIndex{
+    StructuralIndex{identity:identity.clone(),coverage:SyntheticSummary{unique_records:0,records_with_keys:0,
         records_declared_missing_key:0,locally_recovered_key_records:0},data:IndexData{
-        keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new()}}
+        keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new(),pending:Vec::new()}}
 }
 
 /// Completed candidate computation only. Does not claim current service
@@ -164,7 +189,7 @@ impl CandidateReport {
     pub fn no_key_fields(&self)->u64{self.no_key_fields}
     pub fn matches(&self)->&[MatchedRow]{&self.matches}
 }
-impl CandidateIndex {
+impl StructuralIndex {
     pub fn identity(&self)->&ArtifactIdentity{&self.identity}
     pub fn coverage(&self)->&SyntheticSummary{&self.coverage}
 
@@ -188,18 +213,19 @@ impl ArtifactSummary {
 /// Same-tenant selection of distinct artifacts. A repeated artifact must
 /// instead be combined by the historical revision planner. Row matches
 /// are merged in one CSV pass; evidence records retain their namespaces.
-pub struct CandidateSelection {
+pub struct StructuralSelection {
     artifacts: Vec<ArtifactSummary>,
     data: IndexData,
 }
-impl CandidateSelection {
-    pub fn new(indices:Vec<CandidateIndex>)->Result<Self,Error>{
+impl StructuralSelection {
+    pub fn new(indices:Vec<StructuralIndex>)->Result<Self,Error>{
         if indices.is_empty() || indices.len()>MAX_ARTIFACTS{return Err(Error::Selection);}
         let tenant=indices[0].identity.tenant().to_owned();
         let wire=indices[0].identity.wire_profile();
         let mut artifacts:Vec<ArtifactSummary>=Vec::new();
-        let mut data=IndexData{keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new()};
+        let mut data=IndexData{keys:BTreeMap::new(),profiles:BTreeSet::new(),domains:BTreeMap::new(),pending:Vec::new()};
         let mut total=0usize;
+        let mut origins:BTreeMap<KeyIdentity,BTreeSet<usize>>=BTreeMap::new();
         for index in indices {
             if index.identity.tenant()!=tenant || index.identity.wire_profile()!=wire || artifacts.iter().any(|a|a.identity.artifact()==index.identity.artifact()){
                 return Err(Error::Selection);
@@ -211,11 +237,16 @@ impl CandidateSelection {
             // The common tenant and full recorded domain select a single
             // value key. Conflicting copies are never resolved by guessing.
             for (identity,key) in index.data.keys {
+                origins.entry(identity.clone()).or_default().insert(ordinal);
                 if let Some(old)=data.keys.get(&identity){
                     if old[..]!=key[..]{return Err(Error::ConflictingKey);}
-                }else{data.keys.insert(identity,key);}
+                }else{
+                    if data.keys.values().any(|old|old[..]==key[..]){return Err(Error::ConflictingKey);}
+                    data.keys.insert(identity,key);
+                }
                 if data.keys.len()>MAX_KEYS{return Err(Error::Limit);}
             }
+            data.pending.extend(index.data.pending.into_iter().map(|(d,f,mut h)|{h.artifact=ordinal;(d,f,h)}));
             data.profiles.extend(index.data.profiles);
             if data.profiles.len()>MAX_DOMAINS{return Err(Error::Limit);}
             for (domain,fingerprints) in index.data.domains {
@@ -224,6 +255,16 @@ impl CandidateSelection {
                     for hit in &mut hits{hit.artifact=ordinal;}
                     target.entry(fp).or_default().extend(hits);
                 }
+            }
+        }
+        // Key references are artifact-local. Recover only a declared gap
+        // using a full identity supplied by a DIFFERENT selected artifact;
+        // the signed original coverage remains in the per-revision metadata.
+        for (domain,fp,hit) in std::mem::take(&mut data.pending){
+            if origins.get(&domain.key).is_some_and(|s|s.iter().any(|&a|a!=hit.artifact)){
+                let c=&mut artifacts[hit.artifact-1].coverage;
+                c.records_declared_missing_key-=1;c.records_with_keys+=1;c.locally_recovered_key_records+=1;
+                data.domains.entry(domain).or_default().entry(fp).or_default().push(hit);
             }
         }
         Ok(Self{artifacts,data})
@@ -243,7 +284,7 @@ impl IndexData {
     fn reconcile<R:BufRead>(&self,input:R,delimiter:Delimiter,mapping:&[Mapping],
         adapter:&impl Normalizer,mut cancelled:impl FnMut()->bool,mut progress:impl FnMut(u64))
         ->Result<CandidateReport,Error>{
-        if self.profiles.iter().any(|d|!adapter.supports(d.profile())) {return Err(Error::Profile);}
+        if self.profiles.iter().any(|d|!supported_hash(d)||!adapter.supports(d.profile())) {return Err(Error::Profile);}
         if self.domains.is_empty(){return Err(Error::NoMatchableEvidence);}
         if mapping.is_empty() || mapping.len()>MAX_FIELDS
             || mapping.iter().map(|m|m.column).collect::<BTreeSet<_>>().len()!=mapping.len(){
@@ -251,7 +292,8 @@ impl IndexData {
         }
         let mut report=CandidateReport{rows:0,mapped_fields:0,empty_fields:0,invalid_fields:0,no_key_fields:0,matches:Vec::new()};
         let mut attempts=0usize;
-        let mut total_hits=0usize;
+        let mut links=0usize;
+        let mut groups:BTreeMap<(&Domain,&SensitiveFingerprint),Arc<ObservationGroup>>=BTreeMap::new();
         let result=csv_input::scan_checked(input,delimiter,|number,fields|{
             if cancelled(){return Err(Error::Cancelled);}
             if number==1 {
@@ -269,7 +311,7 @@ impl IndexData {
                 if cell.is_empty(){report.empty_fields+=1;continue;}
                 let mut compatible=false;
                 let mut accepted=false;
-                let mut hits=Vec::new();
+                let mut hits=HitGroups::default();
                 let mut flags=Outcomes::default();
                 for (domain,index) in &self.domains {
                     if cancelled(){return Err(Error::Cancelled);}
@@ -288,10 +330,17 @@ impl IndexData {
                     let key=self.keys.get(&domain.key).ok_or(Error::Adapter)?;
                     let digest=blake3::keyed_hash(key,&canonical[..n]);
                     let fp=SensitiveFingerprint(digest.as_bytes()[..16].try_into().map_err(|_|Error::Adapter)?);
-                    if let Some(found)=index.get(&fp){
-                        total_hits=total_hits.checked_add(found.len()).ok_or(Error::Limit)?;
-                        if total_hits>MAX_HITS{return Err(Error::Limit);}
-                        for h in found {merge_outcomes(&mut flags,h.outcomes);hits.push(h.clone());}
+                    if let Some((stored,found))=index.get_key_value(&fp){
+                        links=links.checked_add(1).ok_or(Error::Limit)?;
+                        if links>MAX_GROUP_LINKS{return Err(Error::Limit);}
+                        let next_id=groups.len()+1;
+                        let group=groups.entry((domain,stored)).or_insert_with(||{
+                            let mut outcomes=Outcomes::default();
+                            for h in found{merge_outcomes(&mut outcomes,h.outcomes);}
+                            Arc::new(ObservationGroup{id:next_id,hits:found.clone(),outcomes})
+                        });
+                        merge_outcomes(&mut flags,group.outcomes);
+                        hits.0.push(Arc::clone(group));
                     }
                 }
                 if !compatible{report.no_key_fields+=1;}
@@ -359,7 +408,7 @@ mod tests {
         assert!(matches!(index.reconcile(b"email;phone\ndemo-alice;x\nbroken\n".as_slice(),Delimiter::Semicolon,&map,&FixtureNormalizer,||false,|_|{}),Err(Error::Csv(_))));
     }
 
-    fn artifact_index(artifact:&str,tenant:&str,key_byte:u8)->CandidateIndex{
+    fn artifact_index(artifact:&str,tenant:&str,key_byte:u8)->StructuralIndex{
         let f:Value=serde_json::from_str(include_str!("../fixtures/synthetic-envelope-v1.json")).unwrap();
         let wire=f["manifest_jws"].as_str().unwrap();
         let decoded=URL_SAFE_NO_PAD.decode(wire.split('.').nth(1).unwrap()).unwrap();
@@ -379,7 +428,7 @@ mod tests {
     }
     #[test]
     fn union_same_tenant_artifacts_without_double_counting_csv_rows(){
-        let select=CandidateSelection::new(vec![artifact_index("a","t",7),artifact_index("b","t",7)]).unwrap();
+        let select=StructuralSelection::new(vec![artifact_index("a","t",7),artifact_index("b","t",7)]).unwrap();
         let r=select.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],
             &FixtureNormalizer,||false,|_|{}).unwrap();
         assert_eq!(r.matches().len(),1);
@@ -387,9 +436,47 @@ mod tests {
         assert_eq!(hits.len(),2);
         assert_eq!(hits.iter().map(|h|h.artifact).collect::<Vec<_>>(),[1,2]);
         assert_eq!(select.artifacts()[1].identity().artifact(),"b");
-        assert!(matches!(CandidateSelection::new(vec![artifact_index("a","t",7),artifact_index("b","other",7)]),Err(Error::Selection)));
-        assert!(matches!(CandidateSelection::new(vec![artifact_index("a","t",7),artifact_index("a","t",7)]),Err(Error::Selection)));
-        assert!(matches!(CandidateSelection::new(vec![artifact_index("a","t",7),artifact_index("b","t",8)]),Err(Error::ConflictingKey)));
+        assert!(matches!(StructuralSelection::new(vec![artifact_index("a","t",7),artifact_index("b","other",7)]),Err(Error::Selection)));
+        assert!(matches!(StructuralSelection::new(vec![artifact_index("a","t",7),artifact_index("a","t",7)]),Err(Error::Selection)));
+        assert!(matches!(StructuralSelection::new(vec![artifact_index("a","t",7),artifact_index("b","t",8)]),Err(Error::ConflictingKey)));
+    }
+
+    #[test]
+    fn large_repeated_observations_share_groups_without_expanded_hit_limit(){
+        let mut a=artifact_index("a","t",7);
+        let observations=a.data.domains.values_mut().next().unwrap().values_mut().next().unwrap();
+        let base=observations[0].clone();
+        for n in 1..1000{let mut h=base.clone();h.record_id=format!("record-{n}");observations.push(h);}
+        let csv=format!("email\n{}","demo-alice\n".repeat(300));
+        let report=a.reconcile(csv.as_bytes(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&FixtureNormalizer,||false,|_|{}).unwrap();
+        assert_eq!(report.matches().len(),300);
+        let first=&report.matches()[0].fields[0].hits.0[0];
+        let last=&report.matches()[299].fields[0].hits.0[0];
+        assert!(Arc::ptr_eq(first,last));assert_eq!(first.hits.len(),1000);
+    }
+    #[test]
+    fn unknown_hash_is_not_authorized_by_a_permissive_normalizer(){
+        let mut a=artifact_index("a","t",7);
+        let mut d=a.data.profiles.pop_first().unwrap();d.key.hash_version="future".to_owned();a.data.profiles.insert(d);
+        struct Permissive;
+        impl Normalizer for Permissive{
+            fn supports(&self,_:Profile<'_>)->bool{true}
+            fn normalize(&self,_:Profile<'_>,_:&str,_:&mut[u8;MAX_CANONICAL])->Result<usize,InvalidCell>{panic!("must not scan")}
+        }
+        assert!(matches!(a.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&Permissive,||false,|_|{}),Err(Error::Profile)));
+    }
+    #[test]
+    fn declared_gap_recovers_only_from_another_artifact_with_exact_identity(){
+        let mut a=artifact_index("a","t",7);
+        let (domain,mut fps)=a.data.domains.pop_first().unwrap();
+        let (fp,mut hits)=fps.pop_first().unwrap();
+        a.data.pending.push((domain,fp,hits.pop().unwrap()));a.data.keys.clear();
+        a.coverage.records_with_keys=0;a.coverage.records_declared_missing_key=1;
+        let s=StructuralSelection::new(vec![a,artifact_index("b","t",7)]).unwrap();
+        assert_eq!(s.artifacts()[0].coverage().locally_recovered_key_records,1);
+        assert_eq!(s.artifacts()[0].coverage().records_declared_missing_key,0);
+        let report=s.reconcile(b"email\ndemo-alice\n".as_slice(),Delimiter::Comma,&[Mapping{column:0,kind:Kind::Email}],&FixtureNormalizer,||false,|_|{}).unwrap();
+        assert_eq!(report.matches()[0].fields[0].hits.len(),2);
     }
 
 }

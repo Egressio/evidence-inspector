@@ -90,4 +90,20 @@ mod tests{
         let mut r=WipingReader::new(b"abcd".as_slice(),3);
         out.clear();assert!(r.read_to_end(&mut out).is_err());assert_eq!(out,b"abc");
     }
+    #[test]fn bounded_regular_file_and_nonregular_rejection(){
+        let dir=std::env::temp_dir().join(format!("ei-files-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let regular=dir.join("regular");fs::write(&regular,b"abc").unwrap();
+        assert_eq!(read_bounded(&regular,3).unwrap(),b"abc");
+        assert_eq!(read_bounded(&regular,2).err(),Some(Error::Limit));
+        assert_eq!(open_regular(&dir).err(),Some(Error::NotRegular));
+        #[cfg(unix)]{
+            let link=dir.join("link");std::os::unix::fs::symlink(&regular,&link).unwrap();
+            assert_eq!(open_regular(&link).err(),Some(Error::NotRegular));
+            let fifo=dir.join("fifo");nix::unistd::mkfifo(&fifo,nix::sys::stat::Mode::S_IRUSR).unwrap();
+            assert_eq!(open_regular(&fifo).err(),Some(Error::NotRegular));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
 }

@@ -4,7 +4,7 @@
 //! production trust bootstrap or automatic output.
 use crate::{checked_payload::{self,ArtifactMetadata},recipient::Recipient};
 use egressio_evidence::{
-    candidate_matching::{self,CandidateReport,CandidateSelection,Normalizer},
+    candidate_matching::{self,CandidateReport,StructuralSelection,Normalizer},
     csv_input::Delimiter,
     demo_reconciliation::Mapping,
     payload::SyntheticSummary,
@@ -80,6 +80,7 @@ pub fn reconcile<R:BufRead>(
     }
     let mut indices=Vec::new();
     let mut reports=Vec::new();
+    let mut total_records=0usize;
     for (i,a) in artifacts.iter().enumerate(){
         if cancelled(){return Err(Error::Cancelled);}
         progress(Progress::Verifying{completed:i,total:artifacts.len()});
@@ -87,6 +88,8 @@ pub fn reconcile<R:BufRead>(
             .map_err(|error|if error==checked_payload::Error::Cancelled{Error::Cancelled}
                 else{Error::Evidence{artifact:i+1,error}})?;
         let c=checked.local_coverage();
+        total_records=total_records.checked_add(c.unique_records).ok_or(Error::Limit)?;
+        if total_records>100_000{return Err(Error::Limit);}
         let local=SyntheticSummary{unique_records:c.unique_records,records_with_keys:c.records_with_keys,
             records_declared_missing_key:c.records_declared_missing_key,locally_recovered_key_records:c.locally_recovered_key_records};
         reports.push(ArtifactResult{metadata:checked.metadata,local});
@@ -94,7 +97,12 @@ pub fn reconcile<R:BufRead>(
     }
     progress(Progress::Verifying{completed:artifacts.len(),total:artifacts.len()});
     if cancelled(){return Err(Error::Cancelled);}
-    let selection=CandidateSelection::new(indices).map_err(Error::Match)?;
+    let selection=StructuralSelection::new(indices).map_err(Error::Match)?;
+    for (r,a) in reports.iter_mut().zip(selection.artifacts()){
+        let c=a.coverage();
+        r.local=SyntheticSummary{unique_records:c.unique_records,records_with_keys:c.records_with_keys,
+            records_declared_missing_key:c.records_declared_missing_key,locally_recovered_key_records:c.locally_recovered_key_records};
+    }
     let result=selection.reconcile(csv,delimiter,mapping,adapter,&mut cancelled,|rows|progress(Progress::Scanning{rows}));
     // Selection owns the wiping key buffers; no secret index escapes.
     drop(selection);

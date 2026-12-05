@@ -59,7 +59,7 @@ pub struct ArtifactMetadata {
     pub status_issued_ms:u64,
 }
 pub struct CandidateArtifact {
-    pub(crate) index:egressio_evidence::candidate_matching::CandidateIndex,
+    pub(crate) index:egressio_evidence::candidate_matching::StructuralIndex,
     pub(crate) metadata:ArtifactMetadata,
 }
 impl CandidateArtifact {
@@ -112,15 +112,23 @@ pub fn validate_candidate(
     })
 }
 
+/// Opaque proof of this candidate backend's complete signed-frame and
+/// AEAD checks. The structural core cannot construct this type.
+pub struct AuthenticatedCandidateIndex(egressio_evidence::candidate_matching::StructuralIndex);
+impl AuthenticatedCandidateIndex{
+    pub fn identity(&self)->&ArtifactIdentity{self.0.identity()}
+    pub fn coverage(&self)->&SyntheticSummary{self.0.coverage()}
+}
+
 /// Construct the candidate keyed index only after every selected frame,
 /// signature, digest, recipient and HPKE tag has passed. No raw plaintext
 /// or key material is returned. Still requires an approved profile adapter.
 pub fn prepare_candidate_index(
     inputs:&[&[u8]], trust:&CandidateTrust, expected:&ExpectedArtifact<'_>, recipient:&Recipient,
-) -> Result<egressio_evidence::candidate_matching::CandidateIndex,Error>{
+) -> Result<AuthenticatedCandidateIndex,Error>{
     with_payloads(inputs,trust,expected,recipient,||false,|p,_|{
         if p.is_empty(){return Err(Error::NoPresent);}
-        egressio_evidence::candidate_matching::prepare_structural_candidate(p).map_err(Error::Matching)
+        egressio_evidence::candidate_matching::prepare_structural_candidate(p).map(AuthenticatedCandidateIndex).map_err(Error::Matching)
     })
 }
 
