@@ -433,3 +433,5 @@ pub mod file_workflow;
 pub mod workflow_reports;
 #[cfg(feature="qualification-demo")]
 pub mod qualification_demo;
+
+const WORKFLOW_WIRE_PROFILE:egressio_evidence::wire_profile::WireProfile=egressio_evidence::wire_profile::WireProfile::XWingV2;

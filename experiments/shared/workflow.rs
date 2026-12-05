@@ -1,5 +1,5 @@
 // Shared candidate workflow; compiled separately for each fixed backend.
-use crate::{checked_payload::{self,ArtifactMetadata,AuthenticatedCandidateSelection},WorkflowRecipient as Recipient};
+use crate::{checked_payload::{self,ArtifactMetadata,AuthenticatedCandidateSelection},WorkflowRecipient as Recipient,WORKFLOW_WIRE_PROFILE};
 use egressio_evidence::{
     candidate_matching::{self,CandidateReport,Normalizer},
     csv_input::Delimiter,
@@ -68,7 +68,7 @@ pub fn reconcile<R:BufRead>(
     let mut bytes=0usize;
     let mut files=0usize;
     for a in artifacts{
-        if a.expected.tenant!=tenant || !identifiers.insert(a.expected.artifact){return Err(Error::Selection);}
+        if a.trust.wire_profile()!=WORKFLOW_WIRE_PROFILE || a.expected.tenant!=tenant || !identifiers.insert(a.expected.artifact){return Err(Error::Selection);}
         let digest=a.trust.status_fingerprint();
         if let Some(old)=roots.insert(*a.trust.root_kid(),digest){if old!=digest{return Err(Error::TrustSnapshot);}}
         files=files.checked_add(a.frames.len()).ok_or(Error::Limit)?;

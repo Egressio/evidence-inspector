@@ -1,5 +1,5 @@
 // Shared file admission; backend is selected at compile time.
-use crate::{WorkflowRecipient as Recipient,WorkflowRecipientError as RecipientError,workflow::{self,ArtifactInput,RunResult,Progress}};
+use crate::{WorkflowRecipient as Recipient,WorkflowRecipientError as RecipientError,WORKFLOW_WIRE_PROFILE,workflow::{self,ArtifactInput,RunResult,Progress}};
 use age::secrecy::SecretString;
 use egressio_evidence::{
     local_files::{self,WipingReader},
@@ -50,7 +50,7 @@ pub fn reconcile_files(
     let mut roots=std::collections::BTreeMap::new();
     let mut files=0usize;
     for a in &artifacts{
-        if a.expected.tenant!=tenant||a.frames.is_empty()||!ids.insert(a.expected.artifact){return Err(Error::Selection);}
+        if a.trust.wire_profile()!=WORKFLOW_WIRE_PROFILE||a.expected.tenant!=tenant||a.frames.is_empty()||!ids.insert(a.expected.artifact){return Err(Error::Selection);}
         let digest=a.trust.status_fingerprint();
         if let Some(old)=roots.insert(*a.trust.root_kid(),digest){if old!=digest{return Err(Error::TrustSnapshot);}}
         files=files.checked_add(a.frames.len()).ok_or(Error::Limit)?;

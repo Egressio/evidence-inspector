@@ -46,7 +46,11 @@ fn sign(v:&Value,k:&SigningKey,typ:&str)->Result<Vec<u8>,Error>{
     Ok(format!("{}.{}",input,URL_SAFE_NO_PAD.encode(k.sign(input.as_bytes()).to_bytes())).into_bytes())
 }
 
-pub fn run(mut cancelled:impl FnMut()->bool,mut progress:impl FnMut(u64))->Result<RunResult,Error>{
+pub fn run(cancelled:impl FnMut()->bool,progress:impl FnMut(u64))->Result<RunResult,Error>{
+    #[cfg(test)] { run_inner(cancelled,progress,None) }
+    #[cfg(not(test))] { run_inner(cancelled,progress) }
+}
+fn run_inner(mut cancelled:impl FnMut()->bool,mut progress:impl FnMut(u64),#[cfg(test)] disk:Option<&std::path::Path>)->Result<RunResult,Error>{
     if cancelled(){return Err(Error::Cancelled);}
     let root=signer()?;let leaf=signer()?;
     let root_kid=kid(&root)?;
@@ -104,9 +108,24 @@ pub fn run(mut cancelled:impl FnMut()->bool,mut progress:impl FnMut(u64))->Resul
         tenant:TENANT,site:SITE,incident:"qualification-incident",chain:"qualification-chain",
         artifact:"qualification-artifact",capture:"qualification-capture",scope_id:"qualification-scope",
         recipient_revision:1,recipient_kid:&recipient_kid}};
-    workflow::reconcile(&[input],CSV,Delimiter::Semicolon,&[
-        Mapping{column:1,kind:Kind::Email},Mapping{column:2,kind:Kind::Email},
-        Mapping{column:3,kind:Kind::Phone},Mapping{column:4,kind:Kind::Iban},Mapping{column:5,kind:Kind::Card}],
+    let mapping=[Mapping{column:1,kind:Kind::Email},Mapping{column:2,kind:Kind::Email},
+        Mapping{column:3,kind:Kind::Phone},Mapping{column:4,kind:Kind::Iban},Mapping{column:5,kind:Kind::Card}];
+    #[cfg(test)]
+    if let Some(dir)=disk{
+        use crate::file_workflow::{self,FileArtifact};
+        use age::secrecy::SecretString;
+        let pass=||SecretString::from("fictional-hybrid-file-passphrase".to_owned());
+        let proof=dir.join("proof.egressio");let key_file=dir.join("recipient.age");let csv=dir.join("fictional.csv");
+        std::fs::write(&proof,&frame).map_err(|_|Error::Encode)?;
+        std::fs::write(&csv,CSV).map_err(|_|Error::Encode)?;
+        let frames=[proof];
+        let input_file=||FileArtifact{frames:&frames,key_file:&key_file,passphrase:pass(),trust:&trust,expected:input.expected};
+        assert!(matches!(file_workflow::reconcile_files(vec![input_file()],&dir.join("missing.csv"),Delimiter::Semicolon,&mapping,&SyntheticAdapter,||false,|_|{}),Err(file_workflow::Error::Csv(_))));
+        let encrypted=recipient.protect(pass(),17).map_err(|_|Error::Crypto)?;
+        egressio_evidence::demo_reports::write_new_bytes(&encrypted,&key_file).map_err(|_|Error::Encode)?;
+        return file_workflow::reconcile_files(vec![input_file()],&csv,Delimiter::Semicolon,&mapping,&SyntheticAdapter,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);}).map_err(|_|Error::Crypto);
+    }
+    workflow::reconcile(&[input],CSV,Delimiter::Semicolon,&mapping,
         &SyntheticAdapter,&mut cancelled,|p|if let Progress::Scanning{rows}=p{progress(rows);})
         .map_err(|e|if e==workflow::Error::Cancelled{Error::Cancelled}else{Error::Workflow(e)})
 }
@@ -121,4 +140,14 @@ mod tests{
         assert!(matches!(super::run(||true,|_|{}),Err(Error::Cancelled)));
         assert!(crate::workflow_reports::render(&run,egressio_evidence::demo_reports::Format::Pdf).is_ok());
     }
+    #[test]fn file_qualification_real_work_factor(){
+        let dir=std::env::temp_dir().join(format!("ei-hybrid-files-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let result=run_inner(||false,|_|{},Some(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let run=result.unwrap();let report=run.report().unwrap();
+        assert_eq!(report.rows(),ROWS);assert_eq!(report.matches().len(),4);
+        assert_eq!(run.artifacts()[0].metadata().identity.wire_profile(),egressio_evidence::wire_profile::WireProfile::XWingV2);
+    }
+
 }
