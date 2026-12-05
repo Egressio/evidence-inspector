@@ -1,0 +1,33 @@
+name: Review dependency lock generation
+on:
+  push:
+    branches: [ci/ei32-review-locks]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ei/review-crash-lock-and-dependency-pins
+      - run: test "$(git rev-parse HEAD)" = "778b33b442c57890fca274a929d801b52033ce99"
+      - run: rustup toolchain install 1.85.0 --profile minimal
+      - run: rustup toolchain install 1.98.1 --profile minimal
+      - run: |
+          cargo +1.85.0 metadata --format-version 1 > /dev/null
+          cargo +1.85.0 metadata --manifest-path experiments/crypto/Cargo.toml --format-version 1 --features qualification-demo > /dev/null
+          cargo +1.98.1 metadata --manifest-path experiments/xwing/Cargo.toml --format-version 1 > /dev/null
+          cargo +stable metadata --manifest-path desktop/Cargo.toml --format-version 1 --features qualification-demo > /dev/null
+      - name: Commit only reviewed dependency locks
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only | grep -vE '^(Cargo.lock|desktop/Cargo.lock|experiments/(crypto|xwing)/Cargo.lock)$' || true)"
+          git add Cargo.lock desktop/Cargo.lock experiments/crypto/Cargo.lock experiments/xwing/Cargo.lock
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Lock OS file lock and consistent review dependencies'
+          git push origin HEAD:refs/heads/ei/review-crash-lock-and-dependency-pins
+      - run: cargo +1.85.0 test --locked
+      - run: cargo +1.85.0 test --manifest-path experiments/crypto/Cargo.toml --locked --features qualification-demo
+      - run: cargo +1.98.1 test --manifest-path experiments/xwing/Cargo.toml --locked
