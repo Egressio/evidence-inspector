@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 const TENANT:&str="qualification-tenant";
 const SITE:&str="qualification.example.invalid";
 pub const ROWS:u64=6;
-const CSV:&[u8]=b"id;email;email2;phone;iban;card\n001;Alice@EXAMPLE.INVALID;Alice@example.invalid;+33 6 12 34 56 78;;\n001;Alice@example.invalid;;;;\n003;Bob@example.invalid;;;;\n004;;;;de89 3704 0044 0532 0130 00;4111 1111 1111 1111\n005;None@example.invalid;;;;\n006;invalid;;;;\n";
+const CSV:&[u8]=b"id;email;email2;phone;iban;card\n001;Alice@EXAMPLE.INVALID;Alice@example.invalid;+33 6 12 34 56 78;;\n001;Alice@example.invalid;;;;\n003;Bob@example.invalid;;;;\n004;;;;de89 3704 0044 0532 0130 00;4111-1111 1111-1111\n005;None@example.invalid;;;;4111111111111112\n006;invalid;;;;\n";
 type Kem=XWingRejectNonContrib;
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Error{Random,Encode,Crypto,Trust,Cancelled,Workflow(workflow::Error),FileWorkflow(crate::file_workflow::Error)}
@@ -129,6 +129,8 @@ mod tests{
         assert_eq!(run.artifacts()[0].metadata().identity.wire_profile(),egressio_evidence::wire_profile::WireProfile::XWingV2);
         let r=run.report().unwrap();assert_eq!(r.rows(),ROWS);assert_eq!(r.matches().len(),4);
         assert_eq!(r.matches().iter().filter(|r|r.outcomes.forwarded).count(),2);
+        assert_eq!(r.invalid_fields(),1); // only the unnormalizable email, not the bad checksum
+        assert_eq!(r.matches()[3].row,4); // mixed card separators legitimately match
         assert!(matches!(super::run(||true,|_|{}),Err(Error::Cancelled)));
         assert!(crate::workflow_reports::render(&run,egressio_evidence::demo_reports::Format::Pdf).is_ok());
     }

@@ -244,7 +244,7 @@ impl App {
             ui.label(self.tr("Le profil PII du proxy n'est pas encore intégré. L'exemple ne reproduit pas ses empreintes.",
                 "The shared proxy PII profile is not integrated. Demo fingerprints are not proxy-compatible."));
             #[cfg(feature="qualification-demo")]
-            ui.label(self.tr("Signature, X-Wing HPKE v2 et BLAKE3 réellement exécutés sur le profil fictif. Le normaliseur pii-v1 est intégré ; les imports réels restent bloqués.",
+            ui.label(self.tr("Signature, X-Wing HPKE v2 et BLAKE3 réellement exécutés sur des données fictives avec le profil pii-v1. Le normaliseur pii-v1 est intégré ; les imports réels restent bloqués.",
                 "Actual signature, X-Wing HPKE v2 and BLAKE3 execution on fictional data. The pii-v1 normalizer is integrated; real imports remain gated."));
         });
         if let Some(work)=&self.work{
@@ -279,8 +279,8 @@ impl App {
                 "National, +international and 00 phone forms are not converted. Email local-part case is preserved. Leading and trailing whitespace is not trimmed."));
             ui.label(self.tr("Deux représentations valides d'une même donnée peuvent ne pas correspondre, même avec une couverture complète.",
                 "Two valid representations of the same value may not match, even with complete coverage."));
-            ui.label(self.tr("pii-v1 utilise des formats de carte et d’IBAN figés et non exhaustifs. Les autres formats peuvent être manqués.",
-                "pii-v1 uses fixed, non-exhaustive card and IBAN formats. Other formats may be missed."));
+            ui.label(self.tr("Le détecteur du proxy utilise des formats de carte et d’IBAN figés et non exhaustifs. Les autres formats peuvent être manqués.",
+                "The proxy detector uses fixed, non-exhaustive card and IBAN formats. Other formats may be missed."));
         });
         if let Some(view)=summary(&result){
         ui.columns(3,|cols|{

@@ -96,7 +96,7 @@ The current producer contract permits missing-key recovery within a selected art
 
 Selection summaries identify exact verified frame bytes with SHA-256 in input order; they are not reusable decryption authorizations. The raw synthetic structural-validation helper in each crypto backend is now compiled for unit tests only. The public file qualification test exercises an actual age work factor 17 and a signed fictional frame, not producer integration. Explicit classical x25519-dalek 2.0.1 zeroize feature is pinned. CLI tests use only generated fictional reports.
 
-### Private pii-v1 normalization qualification
+### pii-v1 normalization qualification
 
 The proposed exact tuple is `(pii-v1, pii-v1, blake3-keyed-128-v1)` for all four typed PII kinds. The `qualification-pii-v1` feature registers it only for the hybrid v2 candidate and requires a separately supplied `Normalizer`; ordinary builds still reject it. This is an explicit qualification bridge with a built-in normalizer, not a production authorization. The built-in table-free pii-v1 adapter emits the same canonical bytes for every producer-accepted whole typed cell; additional normalizable cells are permitted. No detector tables, private fixtures, epoch derivation or scanner code are included. The registry name is proposed pending producer contract review. Only the table-free canonicalizer has been approved for integration under Apache-2.0.
 

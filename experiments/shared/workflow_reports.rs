@@ -124,7 +124,7 @@ fn pdf(run:&RunResult)->Result<Vec<u8>,Error>{
             format!("Forwarded rows: {}",r.matches().iter().filter(|r|r.outcomes.forwarded).count()),
             format!("Uncertain rows: {}",r.matches().iter().filter(|r|!r.outcomes.forwarded&&r.outcomes.uncertain).count()),
             format!("Observed-only rows: {}",r.matches().iter().filter(|r|!r.outcomes.forwarded&&!r.outcomes.uncertain).count()),
-            format!("Invalid mapped fields: {}",r.invalid_fields()),format!("Fields without a matchable domain: {}",r.no_key_fields())]);
+            format!("Unnormalizable mapped fields: {}",r.invalid_fields()),format!("Fields without a matchable domain: {}",r.no_key_fields())]);
     }else{first.push("No matchable evidence; CSV was not scanned.".to_owned());}
     first.extend(["No online trust or independent signing timestamp.".to_owned(),
         "Non-matches do not establish absence of exposure.".to_owned(),
