@@ -425,3 +425,13 @@ mod authenticated_tests;
 
 #[cfg(test)]
 mod independent_kats;
+
+use Recipient as WorkflowRecipient;
+use Error as WorkflowRecipientError;
+pub mod workflow;
+pub mod file_workflow;
+pub mod workflow_reports;
+#[cfg(feature="qualification-demo")]
+pub mod qualification_demo;
+
+const WORKFLOW_WIRE_PROFILE:egressio_evidence::wire_profile::WireProfile=egressio_evidence::wire_profile::WireProfile::XWingV2;

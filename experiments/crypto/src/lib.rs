@@ -149,3 +149,7 @@ pub mod file_workflow;
 
 #[cfg(feature="qualification-demo")]
 pub mod qualification_demo;
+
+use recipient::{Recipient as WorkflowRecipient,Error as WorkflowRecipientError};
+
+const WORKFLOW_WIRE_PROFILE:egressio_evidence::wire_profile::WireProfile=egressio_evidence::wire_profile::WireProfile::ClassicalDraft;

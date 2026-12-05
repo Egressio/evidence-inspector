@@ -6,7 +6,7 @@ use egressio_evidence::{demo_reconciliation::{Kind,Outcomes}, demo_reports::{sel
 #[cfg(not(feature="qualification-demo"))]
 use egressio_evidence::demo_reconciliation;
 #[cfg(feature="qualification-demo")]
-use egressio_crypto_experiment::{qualification_demo,workflow::RunResult,workflow_reports};
+use egressio_xwing_qualification::{qualification_demo,workflow::RunResult,workflow_reports};
 use std::{ffi::{OsStr,OsString},path::Path, sync::{Arc, atomic::{AtomicBool,AtomicU64,Ordering},mpsc}, time::Duration};
 
 const MIDNIGHT:Color32=Color32::from_rgb(19,15,40);
@@ -244,8 +244,8 @@ impl App {
             ui.label(self.tr("Le profil PII du proxy n'est pas encore intégré. L'exemple ne reproduit pas ses empreintes.",
                 "The shared proxy PII profile is not integrated. Demo fingerprints are not proxy-compatible."));
             #[cfg(feature="qualification-demo")]
-            ui.label(self.tr("Signature, HPKE et BLAKE3 réellement exécutés sur le profil fictif. Le profil pii-v1 reste à intégrer.",
-                "Actual signature, HPKE and BLAKE3 execution on the fictional profile. pii-v1 integration remains pending."));
+            ui.label(self.tr("Signature, X-Wing HPKE v2 et BLAKE3 réellement exécutés sur le profil fictif. Le normaliseur pii-v1 a été qualifié en privé ; sa distribution reste bloquée.",
+                "Actual signature, X-Wing HPKE v2 and BLAKE3 execution on fictional data. pii-v1 was privately qualified; public distribution remains gated."));
         });
         if let Some(work)=&self.work{
             let p=work.progress.load(Ordering::Relaxed) as f32/DEMO_ROWS as f32;
@@ -264,6 +264,7 @@ impl App {
         #[cfg(feature="qualification-demo")]
         self.card().show(ui,|ui|{
             ui.heading(self.tr("Couverture de la sélection","Selection coverage"));
+            ui.label("X-Wing / egressio-evidence-v2");
             ui.label(if result.partial_coverage(){self.tr("Couverture partielle","Partial coverage")}else{self.tr("Preuves sélectionnées uniquement","Selected evidence only")});
             let missing=result.artifacts().iter().flat_map(|a|&a.metadata().chunks).filter(|c|c.local==egressio_evidence::revision_plan::LocalAvailability::ClaimedUnavailable).count();
             ui.label(format!("{}: {missing}",self.tr("Chunks indisponibles","Unavailable chunks")));
@@ -435,6 +436,8 @@ mod tests{
     #[test]
     fn frontend_result_adapter_keeps_row_and_outcome_semantics(){
         let run=run_demo(||false,|_|{}).ok().unwrap();
+        #[cfg(feature="qualification-demo")]
+        assert_eq!(run.artifacts()[0].metadata().identity.wire_profile(),egressio_evidence::wire_profile::WireProfile::XWingV2);
         let view=summary(&run).unwrap();
         assert_eq!((view.rows,view.matched,view.forwarded),(6,4,2));
         assert!(!view.fields.is_empty());
