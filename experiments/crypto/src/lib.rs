@@ -149,3 +149,5 @@ pub mod file_workflow;
 
 #[cfg(feature="qualification-demo")]
 pub mod qualification_demo;
+
+use recipient::{Recipient as WorkflowRecipient,Error as WorkflowRecipientError};

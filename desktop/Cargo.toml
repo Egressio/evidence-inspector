@@ -8,10 +8,10 @@ license = "Apache-2.0"
 [workspace]
 
 [features]
-qualification-demo = ["dep:egressio-crypto-experiment"]
+qualification-demo = ["dep:egressio-xwing-qualification"]
 
 [dependencies]
-egressio-crypto-experiment = { path = "../experiments/crypto", features = ["qualification-demo"], optional = true }
+egressio-xwing-qualification = { path = "../experiments/xwing", features = ["qualification-demo"], optional = true }
 egressio-evidence = { path = ".." }
 eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
 

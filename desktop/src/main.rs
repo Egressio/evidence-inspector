@@ -6,7 +6,7 @@ use egressio_evidence::{demo_reconciliation::{Kind,Outcomes}, demo_reports::{sel
 #[cfg(not(feature="qualification-demo"))]
 use egressio_evidence::demo_reconciliation;
 #[cfg(feature="qualification-demo")]
-use egressio_crypto_experiment::{qualification_demo,workflow::RunResult,workflow_reports};
+use egressio_xwing_qualification::{qualification_demo,workflow::RunResult,workflow_reports};
 use std::{ffi::{OsStr,OsString},path::Path, sync::{Arc, atomic::{AtomicBool,AtomicU64,Ordering},mpsc}, time::Duration};
 
 const MIDNIGHT:Color32=Color32::from_rgb(19,15,40);
@@ -264,6 +264,7 @@ impl App {
         #[cfg(feature="qualification-demo")]
         self.card().show(ui,|ui|{
             ui.heading(self.tr("Couverture de la sélection","Selection coverage"));
+            ui.label("X-Wing / egressio-evidence-v2");
             ui.label(if result.partial_coverage(){self.tr("Couverture partielle","Partial coverage")}else{self.tr("Preuves sélectionnées uniquement","Selected evidence only")});
             let missing=result.artifacts().iter().flat_map(|a|&a.metadata().chunks).filter(|c|c.local==egressio_evidence::revision_plan::LocalAvailability::ClaimedUnavailable).count();
             ui.label(format!("{}: {missing}",self.tr("Chunks indisponibles","Unavailable chunks")));
