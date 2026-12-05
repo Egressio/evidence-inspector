@@ -4,13 +4,13 @@
 pub mod checked_payload;
 use age::secrecy::SecretString;
 use base64::{Engine as _, engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD}};
-use hpke::{Deserializable, Serializable, Kem as KemTrait, kem::XWing};
+use hpke::{Deserializable, Serializable, Kem as KemTrait, kem::XWingRejectNonContrib};
 use rand_core::{OsRng, TryRngCore};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use zeroize::Zeroizing;
 
-type Kem = XWing;
+type Kem = XWingRejectNonContrib;
 pub const PROFILE: &str = "egressio-evidence-v2";
 pub const MAGIC: &[u8; 8] = b"EGRESS02";
 pub const KEM_ID: u16 = 0x647a;
@@ -359,8 +359,18 @@ mod tests {
             let mut bad = body.clone(); bad[at] ^= 1;
             assert!(r.open_domain(&bad,aad,Purpose::Challenge).is_err());
         }
-        let mut zero = body.clone(); zero[1088..1120].fill(0);
-        assert!(r.open_domain(&zero,aad,Purpose::Challenge).is_err());
+        // Keep the honestly encapsulated ML-KEM ciphertext; replace only
+        // the X25519 component. Decapsulation itself must fail, not merely
+        // the later AEAD tag. Check both canonical low-order u=0 and u=1.
+        for point in [0u8,1]{
+            let mut bad=body.clone();
+            bad[1088..1120].fill(0);bad[1088]=point;
+            let sk=<Kem as KemTrait>::PrivateKey::from_bytes(&r.secret[..]).unwrap();
+            let enc=<Kem as KemTrait>::EncappedKey::from_bytes(&bad[..ENCAP_BYTES]).unwrap();
+            assert!(hpke::setup_receiver::<ChaCha20Poly1305,HkdfSha256,Kem>(
+                &hpke::OpModeR::Base,&sk,&enc,Purpose::Challenge.info()).is_err());
+            assert!(r.open_domain(&bad,aad,Purpose::Challenge).is_err());
+        }
         let chunk = seal(&r,b"synthetic records-v2",aad,Purpose::Chunk);
         assert_eq!(chunk.len(), CHUNK_OVERHEAD + 20);
         assert_eq!(r.open_domain(&chunk,aad,Purpose::Chunk).unwrap().as_slice(),b"synthetic records-v2");

@@ -61,7 +61,8 @@ fn json_report(run:&RunResult)->Result<Vec<u8>,Error>{
         "observed_only_rows":r.matches().iter().filter(|r|!r.outcomes.forwarded&&!r.outcomes.uncertain).count()
     }));
     let v=json!({"schema":"egressio-candidate-summary-v1","mode":"candidate",
-        "status":if matches.is_some(){"matched_selection"}else{"no_matchable_evidence"},
+        "status":if matches.is_none(){"no_matchable_evidence"}else if run.partial_coverage(){"partial_coverage"}else{"matched_selection"},
+        "partial_coverage":run.partial_coverage(),
         "artifacts":artifacts,"matching":matches,"limitations":LIMITATION,
         "highest_selected_revision_is_not_latest_server_revision":true});
     let mut out=Bounded(Vec::new());
@@ -71,15 +72,18 @@ fn json_report(run:&RunResult)->Result<Vec<u8>,Error>{
 fn csv(run:&RunResult)->Result<Vec<u8>,Error>{
     let r=run.report().ok_or(Error::NoMatchableEvidence)?;
     let mut out=Bounded(Vec::new());
-    writeln!(out,"mode,row,column,kind,artifact_ordinal,record_id,observed_ms,forwarded,observed_only,uncertain").map_err(|_|Error::Limit)?;
+    writeln!(out,"mode,row,column,kind,artifact_ordinal,record_id,observed_ms,forwarded,observed_only,uncertain,coverage").map_err(|_|Error::Limit)?;
+    let coverage=if run.partial_coverage(){"partial"}else{"selected_only"};
+    // Always write a standalone summary row, including when there are no hits.
+    writeln!(out,"summary,,,,,,,,,,{coverage}").map_err(|_|Error::Limit)?;
     for row in r.matches(){
         for field in &row.fields{
             for hit in &field.hits{
                 // IDs have a closed ASCII grammar. Neutralize a leading
                 // minus for spreadsheet software; ordinal links to JSON.
                 let prefix=if hit.record_id.starts_with('-'){"'"}else{""};
-                writeln!(out,"candidate,{},{},{},{},\"{}{}\",{},{},{},{}",row.row,field.column,field.kind.label(),
-                    hit.artifact,prefix,hit.record_id,hit.observed_ms,hit.outcomes.forwarded,hit.outcomes.observed_only,hit.outcomes.uncertain)
+                writeln!(out,"candidate,{},{},{},{},\"{}{}\",{},{},{},{},{}",row.row,field.column,field.kind.label(),
+                    hit.artifact,prefix,hit.record_id,hit.observed_ms,hit.outcomes.forwarded,hit.outcomes.observed_only,hit.outcomes.uncertain,coverage)
                     .map_err(|_|Error::Limit)?;
             }
         }
@@ -90,7 +94,7 @@ fn pdf(run:&RunResult)->Result<Vec<u8>,Error>{
     // One summary page plus one fixed-text page for each selected artifact.
     // No arbitrary identifiers or PII in PDF strings; JSON holds the
     // detailed provenance. All content is ASCII and bounded.
-    let mut first=vec!["CANDIDATE REPORT - NOT FOR PRODUCTION".to_owned(),format!("Artifacts: {}",run.artifacts().len())];
+    let mut first=vec!["CANDIDATE REPORT - NOT FOR PRODUCTION".to_owned(),format!("Artifacts: {}",run.artifacts().len()),format!("Coverage: {}",if run.partial_coverage(){"partial"}else{"selected evidence only"})];
     if let Some(r)=run.report(){
         first.extend([format!("Rows scanned: {}",r.rows()),format!("Rows matched: {}",r.matches().len()),
             format!("Forwarded rows: {}",r.matches().iter().filter(|r|r.outcomes.forwarded).count()),

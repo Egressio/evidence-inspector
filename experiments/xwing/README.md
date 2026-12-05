@@ -17,3 +17,5 @@ Candidate dependency adjustment: age 0.12.1 pulls ml-kem 0.2.x (which selects an
 Initial Linux qualification on Rust 1.98.1 with the regenerated lock passed: [run 47504421481](https://github.com/Egressio/evidence-inspector/actions/runs/47504421481). The Windows/macOS matrix is separate; no independent-vector or production approval claim.
 
 The stacked authenticated-wire increment exercises fresh fictional signed v2 evidence and enrollment, checks the signed body digest and AEAD tag independently, and rejects v1 framing, trust snapshots and cross-profile selection. The historical v1 demo remains isolated. The application still does not import real evidence.
+
+Review correction: the strict `XWingRejectNonContrib` variant is required for decapsulation; low-order X25519 input must fail at HPKE setup even with an otherwise valid ML-KEM ciphertext. The underlying x-wing 0.1.1 crate documents draft -06, while hpke 0.15.2 documents -10. This is not evidence of -10/-11 equivalence; the independent vector gate must establish compatibility. age and serde/allocator internals may retain copies; only explicitly owned buffers are wiped on a best-effort basis.

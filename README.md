@@ -2,7 +2,7 @@
 
 Open-source, offline forensic tool for verifying encrypted incident evidence produced by Egressio and identifying exposed personal data without uploading customer records.
 
-**Development only — use synthetic data.** The current increments validate local CSV structure, binary framing, canonical JSON/JWS and candidate certified signatures. No production trust store, decryption, key generation, reconciliation or exposure assessment. Memory sanitisation and platform security are not qualified.
+**Development only — use synthetic data.** Candidate libraries implement signature verification, HPKE opening, key generation and encrypted storage, local trust persistence, exact CSV reconciliation and reports. The native/CLI qualification frontend still exercises the historical fictional v1 flow. The proposed production wire profile is hybrid X-Wing v2; independent interoperability, backend and normalizer approval and real-input UI remain gates. No production trust or exposure clearance is established. Owned buffers are wiped best effort; age/serde/library/OS/compiler copies are not guaranteed erased.
 
 ## Run
 
@@ -27,7 +27,7 @@ Choose `comma` or `semicolon` explicitly. A structurally valid one-column file p
 
 ## Implementation sequence
 
-The proposed `egressio-evidence-v1` compatibility profile is owned by the Egressio producer repository. This repository contains the client implementation and [synthetic interoperability fixtures](fixtures/README.md), not normative contracts, architecture decisions or qualification policy. For independent review of the development baseline, the [historical v1 draft at 9e5a01c](https://github.com/Egressio/evidence-inspector/blob/9e5a01c7b4f7b6183e0a0c0841fccaa4c1a4d2fb/docs/ei0-wire-profile-v1.md) remains publicly accessible. It is a non-normative snapshot, not the current producer contract or an approved compatibility revision. The current normative contract is maintained privately, so third parties cannot independently verify every subsequent contract change from this repository alone. The draft profile and backend are not production-approved. The CSV validator does not consume evidence files yet. A released client will identify the approved producer profile revision in its compatibility metadata.
+The hybrid `egressio-evidence-v2` target profile (producer #171) and historical `egressio-evidence-v1` draft are owned by the Egressio producer repository. This repository contains the client implementation and [synthetic interoperability fixtures](fixtures/README.md), not normative contracts, architecture decisions or qualification policy. For independent review of the development baseline, the [historical v1 draft at 9e5a01c](https://github.com/Egressio/evidence-inspector/blob/9e5a01c7b4f7b6183e0a0c0841fccaa4c1a4d2fb/docs/ei0-wire-profile-v1.md) remains publicly accessible. It is a non-normative snapshot, not the current producer contract or an approved compatibility revision. The current normative contract is maintained privately, so third parties cannot independently verify every subsequent contract change from this repository alone. The draft profile and backend are not production-approved. The CSV validator does not consume evidence files yet. A released client will identify the approved producer profile revision in its compatibility metadata.
 
 ### Evidence framing (library only)
 
@@ -83,3 +83,7 @@ cargo +stable run --manifest-path desktop/Cargo.toml --locked --features qualifi
 ```
 
 The explicit qualification feature runs a fictional records-v2 reconciliation through signature verification, HPKE opening, direct keyed BLAKE3 matching and the candidate CSV/JSON/PDF reporters. It uses ephemeral demo keys and does not establish production trust or validate the actual pii-v1 normalization tables. It does not import customer files. The existing default development demo remains available. The file workflow is a backend candidate, not an enabled production UI. Real imports remain disabled pending the reviewed minimal scalar adapter and version registry, approved cryptographic profile and trust provisioning, real-input frontend wiring, and platform/integrated qualification. No server integration tests are performed by this demo.
+
+### Trust checkpoint and coverage limitations
+
+The candidate trust store uses a single cumulative signed checkpoint; deletion fails closed, and pending bytes are never trusted. No unbounded append-only status history. Restoring an older valid checkpoint as the same local user remains possible without an independently authenticated non-rollbackable floor; this is not a privileged-only threat. A stale exclusive lock still requires explicit operator recovery; Windows directory durability is not qualified. Reports distinguish partial/selected evidence and do not claim that absence of matches is absence of exposure.

@@ -1,12 +1,14 @@
 //! Candidate local status persistence for one independently authorized root.
 //! No root bootstrap from evidence, no automatic fallback to an older status.
-//! A privileged local rollback or removal of state is outside the threat model.
-use crate::{demo_reports, signature_verification::{self, CandidateTrust},wire_profile::WireProfile};
-use std::{fs::{self, OpenOptions}, io::Read, path::{Path, PathBuf}};
+//! Deleting the sole committed checkpoint fails closed. A same-user rollback
+//! of that checkpoint to an older valid signed copy cannot be detected without
+//! an independent, non-rollbackable floor. This is not privileged-only.
+use crate::{signature_verification::{self, CandidateTrust},wire_profile::WireProfile};
+use std::{fs::{self, OpenOptions}, io::{Read,Write}, path::{Path, PathBuf}};
 
 const MAX_STATUS: usize = 4 * 1024 * 1024;
-const MAX_UPDATES: usize = 256;
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+const CURRENT: &str = "current.jws";
+const PENDING: &str = ".status-pending.tmp";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error { Io, InvalidDirectory, Busy, InvalidEntry, Limit, MissingState, Trust(signature_verification::Error), Publish }
@@ -48,6 +50,32 @@ fn read_status(path: &Path) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+// A cumulative signed snapshot subsumes its predecessors. The sole
+// committed checkpoint is replaced only after validation and file sync.
+// A pending file is never a fallback or a source of trusted state.
+fn clear_pending(dir:&Path)->Result<(),Error>{
+    let p=dir.join(PENDING);
+    match fs::symlink_metadata(&p){
+        Ok(m) if m.is_file()=>fs::remove_file(p).map_err(|_|Error::Io),
+        Ok(_)=>Err(Error::InvalidEntry),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),
+        Err(_)=>Err(Error::Io),
+    }
+}
+fn replace_checkpoint(dir:&Path,wire:&[u8])->Result<(),Error>{
+    clear_pending(dir)?;
+    let temp=dir.join(PENDING);
+    let mut opts=OpenOptions::new();opts.write(true).create_new(true);
+    #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+    let mut file=opts.open(&temp).map_err(|_|Error::Publish)?;
+    file.write_all(wire).and_then(|()|file.sync_all()).map_err(|_|Error::Publish)?;
+    drop(file);
+    fs::rename(&temp,dir.join(CURRENT)).map_err(|_|Error::Publish)?;
+    #[cfg(unix)] {fs::File::open(dir).and_then(|d|d.sync_all()).map_err(|_|Error::Publish)?;}
+    // Windows directory-entry crash durability is not qualified.
+    Ok(())
+}
+
 fn new_trust(root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64,wire:WireProfile)->Result<CandidateTrust,Error>{
     match wire{
         WireProfile::ClassicalDraft=>CandidateTrust::from_independent_root(root,kid,baseline,floor),
@@ -61,8 +89,6 @@ pub struct LocalTrust {
     directory: PathBuf,
     _lock: Lock,
     trust: CandidateTrust,
-    updates: usize,
-    bytes: usize,
     poisoned: bool,
 }
 impl LocalTrust {
@@ -84,15 +110,13 @@ impl LocalTrust {
         let guard=lock(dir)?;
         // Baseline itself is persisted so a future release cannot silently
         // discard a revocation by replacing the installed baseline.
-        let path=dir.join(format!("{:020}.jws",trust.status_sequence()));
-        demo_reports::write_new_bytes(baseline,&path).map_err(|_| Error::Publish)?;
-        Ok(Self{directory:dir.to_owned(),_lock:guard,trust,updates:1,bytes:baseline.len(),poisoned:false})
+        replace_checkpoint(dir,baseline)?;
+        Ok(Self{directory:dir.to_owned(),_lock:guard,trust,poisoned:false})
     }
 
-    /// Replay all installed authenticated status snapshots. Any malformed
-    /// entry, conflicting sequence, unexpected file or missing state fails
-    /// closed. The new independently authenticated release baseline is
-    /// checked after replay so upgrades cannot un-revoke a signer.
+    /// Load the sole committed signed cumulative snapshot. Never fall back to
+    /// a pending or previous checkpoint. A newer authenticated baseline may
+    /// advance it only monotonically.
     pub fn open(dir:&Path,root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64)->Result<Self,Error>{
         Self::open_for(dir,root,kid,baseline,floor,WireProfile::ClassicalDraft)
     }
@@ -102,37 +126,20 @@ impl LocalTrust {
     fn open_for(dir:&Path,root:&[u8],kid:&[u8;32],baseline:&[u8],floor:u64,wire_profile:WireProfile)->Result<Self,Error>{
         let guard=lock(dir)?;
         let release=new_trust(root,kid,baseline,floor,wire_profile)?;
-        let mut paths=Vec::new();
-        for entry in fs::read_dir(dir).map_err(|_| Error::Io)?{
-            let entry=entry.map_err(|_| Error::Io)?;
+        for entry in fs::read_dir(dir).map_err(|_|Error::Io)?{
+            let entry=entry.map_err(|_|Error::Io)?;
             let name=entry.file_name();
-            if name==".lock"{continue;}
-            let name=name.to_str().ok_or(Error::InvalidEntry)?;
-            let digits=name.strip_suffix(".jws").ok_or(Error::InvalidEntry)?;
-            if digits.len()!=20 || !digits.bytes().all(|b|b.is_ascii_digit()){return Err(Error::InvalidEntry);}
-            let seq: u64=digits.parse().map_err(|_|Error::InvalidEntry)?;
-            if seq==0{return Err(Error::InvalidEntry);}
-            paths.push((seq,entry.path()));
-            if paths.len()>MAX_UPDATES{return Err(Error::Limit);}
+            if name==".lock"||name==CURRENT||name==PENDING{continue;}
+            // The unreleased multi-file layout is not silently migrated.
+            return Err(Error::InvalidEntry);
         }
-        paths.sort_by_key(|x|x.0);
-        let mut trust:Option<CandidateTrust>=None;
-        let mut bytes=0usize;
-        for (seq,path) in &paths{
-            let wire=read_status(path)?;
-            bytes=bytes.checked_add(wire.len()).ok_or(Error::Limit)?;
-            if bytes>MAX_BYTES{return Err(Error::Limit);}
-            if let Some(t)=trust.as_mut(){
-                t.advance_status(&wire).map_err(Error::Trust)?;
-                if t.status_sequence()!=*seq{return Err(Error::InvalidEntry);}
-            }else{
-                let t=new_trust(root,kid,&wire,*seq,wire_profile)?;
-                if t.status_sequence()!=*seq{return Err(Error::InvalidEntry);}
-                trust=Some(t);
-            }
-        }
-        let trust=trust.ok_or(Error::MissingState)?;
-        let mut out=Self{directory:dir.to_owned(),_lock:guard,trust,updates:paths.len(),bytes,poisoned:false};
+        let current=dir.join(CURRENT);
+        if !current.exists(){return Err(Error::MissingState);}
+        let installed=read_status(&current)?;
+        let trust=new_trust(root,kid,&installed,1,wire_profile)?;
+        // Only discard pending bytes after verifying the committed state.
+        clear_pending(dir)?;
+        let mut out=Self{directory:dir.to_owned(),_lock:guard,trust,poisoned:false};
         // A release baseline below the installed sequence must be a valid
         // ancestor (revocation subset and non-regressing signed issue time).
         if release.status_sequence()>out.trust.status_sequence(){
@@ -151,18 +158,13 @@ impl LocalTrust {
         if wire.len()>MAX_STATUS{return Err(Error::Limit);}
         let seq=self.trust.check_update(wire).map_err(Error::Trust)?;
         if seq==self.trust.status_sequence(){return Ok(());}
-        let bytes=self.bytes.checked_add(wire.len()).ok_or(Error::Limit)?;
-        if self.updates>=MAX_UPDATES || bytes>MAX_BYTES{return Err(Error::Limit);}
-        let path=self.directory.join(format!("{seq:020}.jws"));
-        // Commit before exposing the new trust. Any ambiguous write failure
-        // poisons this session: reopen and validate state, never use old trust.
-        if demo_reports::write_new_bytes(wire,&path).is_err(){
+        // Once an authenticated newer status is known, an ambiguous write
+        // must poison this session rather than continue with older trust.
+        if replace_checkpoint(&self.directory,wire).is_err(){
             self.poisoned=true;
             return Err(Error::Publish);
         }
         if let Err(e)=self.trust.advance_status(wire){self.poisoned=true;return Err(Error::Trust(e));}
-        self.updates+=1;
-        self.bytes=bytes;
         Ok(())
     }
 }
@@ -202,7 +204,20 @@ mod tests {
         assert_eq!(reopened.trust().unwrap().status_sequence(),2);
         drop(reopened);
         assert!(LocalTrust::open(&dir,&jwk,&kid,&status(3,false),3).is_err());
-        fs::write(dir.join("00000000000000000003.jws"),b"corrupt").unwrap();
+        fs::write(dir.join(PENDING),b"crashed write").unwrap();
+        let mut reopened=LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).unwrap();
+        assert!(!dir.join(PENDING).exists());
+        for seq in 3..=260 {reopened.install(&status(seq,true)).unwrap();}
+        assert_eq!(reopened.trust().unwrap().status_sequence(),260);
+        drop(reopened);
+        let reopened=LocalTrust::open(&dir,&jwk,&kid,&status(261,true),261).unwrap();
+        assert_eq!(reopened.trust().unwrap().status_sequence(),261);
+        drop(reopened);
+        fs::remove_file(dir.join(CURRENT)).unwrap();
+        assert_eq!(LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).err(),Some(Error::MissingState));
+        fs::write(dir.join(CURRENT),status(1,false)).unwrap();
+        assert!(LocalTrust::open(&dir,&jwk,&kid,&status(261,true),261).is_ok());
+        fs::write(dir.join(CURRENT),b"corrupt").unwrap();
         assert!(LocalTrust::open(&dir,&jwk,&kid,&status(1,false),1).is_err());
         fs::remove_dir_all(dir).unwrap();
     }

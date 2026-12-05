@@ -261,10 +261,7 @@ impl App {
         self.heading(ui,self.tr("Résultats de l'analyse","Analysis results"),self.tr("Calcul réel sur un jeu fictif — aucune conclusion sur une fuite réelle.",
             "Actual computation on a fictional dataset — no conclusion about a real breach."));
         let Some(result)=self.result.take()else{return};
-        let Some(view)=summary(&result)else{
-            ui.label(self.tr("Aucune preuve exploitable ; CSV non analysé.","No matchable evidence; CSV not scanned."));
-            self.result=Some(result);return;
-        };
+        if let Some(view)=summary(&result){
         ui.columns(3,|cols|{
             self.card().show(&mut cols[0],|ui|{ui.label(self.tr("Lignes analysées","Rows scanned"));ui.label(RichText::new(view.rows.to_string()).size(30.).strong());});
             self.card().show(&mut cols[1],|ui|{ui.label(self.tr("Lignes rapprochées","Matched rows"));ui.label(RichText::new(view.matched.to_string()).size(30.).strong());});
@@ -291,12 +288,16 @@ impl App {
                 }
             });
         });
+        }else{
+            ui.label(self.tr("Aucune preuve exploitable ; CSV non analysé.","No matchable evidence; CSV not scanned."));
+            if self.format==Format::Csv{self.format=Format::Json;}
+        }
         self.card().show(ui,|ui|{
             ui.set_min_width(ui.available_width());
             ui.heading(self.tr("Rapports locaux","Local reports"));
             ui.label(self.tr("Exports de démonstration uniquement. Aucun identifiant client ni valeur brute.","Demo exports only. No customer ID or raw value."));
             ui.horizontal(|ui|{
-                for f in [Format::Pdf,Format::Json,Format::Csv]{if ui.selectable_label(self.format==f,f.extension().to_uppercase()).clicked(){self.format=f;self.export_status=None;}}
+                for f in [Format::Pdf,Format::Json,Format::Csv]{if f==Format::Csv && summary(&result).is_none(){continue;}if ui.selectable_label(self.format==f,f.extension().to_uppercase()).clicked(){self.format=f;self.export_status=None;}}
             });
             ui.label(self.tr("Chemin absolu d'un nouveau fichier (dossier privé existant)","Absolute path to a new file (existing private directory)"));
             if ui.text_edit_singleline(&mut self.export_path).changed(){self.export_status=None;}

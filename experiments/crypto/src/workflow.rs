@@ -47,6 +47,14 @@ pub struct RunResult {
 impl RunResult {
     pub fn artifacts(&self)->&[ArtifactResult]{&self.artifacts}
     pub fn report(&self)->Option<&CandidateReport>{self.report.as_ref()}
+    /// Conservative: any signed gap, locally missing body/key, open revision,
+    /// or unmappable field means coverage cannot be described as complete.
+    pub fn partial_coverage(&self)->bool{
+        self.artifacts.iter().any(|a|a.local.records_declared_missing_key>0
+            || a.metadata.chunks.iter().any(|c|c.local==egressio_evidence::revision_plan::LocalAvailability::ClaimedUnavailable)
+            || a.metadata.revisions.last().is_none_or(|r|r.state!=egressio_evidence::manifest::State::Final || r.coverage.iter().any(|c|c.state()!="complete")))
+            || self.report.as_ref().is_some_and(|r|r.no_key_fields()>0||r.invalid_fields()>0)
+    }
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
