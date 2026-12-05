@@ -402,7 +402,7 @@ mod tests {
         let mut rebound=manifest.clone();rebound["chunks"][0]["binding"]["start_ms"]=json!("11");
         let rebound=frame(&sign(&rebound,&signer,"egressio-evidence-manifest-v1"),&body);
         assert_eq!(validate_candidate(&[&rebound],&trust,&expected,&recipient),Err(CheckedError::Crypto(Error::Decrypt)));
-        assert_eq!(validate_candidate(&[&valid;33],&trust,&expected,&recipient),Err(CheckedError::Limit));
+        assert_eq!(validate_candidate(&[valid.as_slice();33],&trust,&expected,&recipient),Err(CheckedError::Limit));
         let oversized=vec![0u8;2*1024*1024+1];
         assert_eq!(validate_candidate(&[oversized.as_slice();32],&trust,&expected,&recipient),Err(CheckedError::Limit));
         let other=Recipient::generate("test-tenant").unwrap();
