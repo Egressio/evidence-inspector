@@ -11,3 +11,5 @@ This isolated workspace is stacked on the classical candidate solely to qualify 
 ```sh
 cargo +1.98.1 test --manifest-path experiments/xwing/Cargo.toml --locked
 ```
+
+Candidate dependency adjustment: age 0.12.1 pulls ml-kem 0.2.x (which selects an incompatible pre-release KEM API in the new HPKE dependency graph). The experiment uses the maintained 0.11.5 line with only scrypt key-file handling, not age public-key recipients. The on-disk age v1 format and proposed work factors are unchanged. This is a separate dependency candidate, not an approval or a downgrade/fallback policy; reassess advisories, compatibility and the maintained current age release before production.
